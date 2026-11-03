@@ -2,6 +2,46 @@
 
 本仓库自 liang 主仓库（`liang-server/crates/liang-tdx`）抽仓而来。以下版本
 历史把主仓库中 liang-tdx 相关提交按主题归并（原 commit 哈希保留可溯）。
+（English summary per release at the end of each section.）
+
+## [0.3.0] - 2026-11-03
+
+### pytdx 16 命令矩阵 100% + 协议帧修复 + 开源基建
+
+- **报表文件下载**（`fetch_report_file`，`0x06B9` 分块）：pytdx
+  `get_report_file` 的对位命令（第 16/16 个）——HQ 服务器路径（injoyai
+  `GetReportFile` 同帧，pytdx 的 calc 服务器变体 `0C 12 34 …` 仅留档不实
+  现）；无 meta 预查尺寸，按 0x7530 块循环至短块/空块终止；循环逻辑抽为
+  纯函数 `download_report_file`（可单测）；128MB 安全帽
+- **全市场行业映射**（`fetch_industry_mapping` → `tdxhy.cfg`）：每只股票
+  的通达信行业码（T 前缀）+ 申万行业码（X 前缀），补上功能矩阵中
+  "行业逐股映射" 缺口；GBK 解析含短行回退/坏行跳过（对齐 injoyai
+  `ParseTdxHy`）
+- **🔴 0x06B9 帧布局修复**（波及既有板块文件路径）：文件名槽位 104 →
+  **100 字节**（0x6E 长度字段 = 体长 + 2，即 4+4+100=108）。原 104 字节
+  版每帧尾部多 4 字节把服务器流解析器打乱——**每条连接只活一个请求**：
+  单块下载无恙，多块循环靠"每块失败→换服重连"的隐性抖动存活（板块文件
+  生产路径即如此），zhb.zip（49 块）直接烧穿服务器池。修复后实测：
+  zhb.zip 1,445,306 字节 / 49 块 / **单连接零断连**；tdxhy.cfg 150,556
+  字节 215ms（修复前 793ms，3.7×）。长度声明=体长+2 规则加进 canary 断言
+- **实抓 hex 回归资产扩充**（`tests/live_fixtures.rs`，2026-11-03 新代
+  服务器 6 组）：日线 600519×6（f32 量额+日期 u16）、批量五档 600519+
+  000001（价格系数表+五档簿）、xdxr 600519 全史（37 事件，2002 首次分红
+  对）、finance 600519（IPO 20010827、总股本 12.56 亿）、zhb.zip@0 与
+  tdxhy.cfg@0 报表块（100 字节槽位回归锁）；断言含经济量级检查（茅台
+  价带 1000-2000 元等），防"解析成功但解码成垃圾"的静默回归
+- **开源基建三件**：`.github/workflows/ci.yml`（fmt + clippy -D warnings
+  + test + rustdoc -D warnings，纯 Rust 零 C 依赖路径，duckdb feature 不
+  进 CI）；rustdoc 英文化（lib.rs crate 文档 + 10 模块 `//!` + 全部 pub
+  项 /// 英文，143 处补齐）并启用 `#![deny(missing_docs)]`；README 改
+  双语（英文在前）
+- 测试 87 → 99（+6 report_file 单测 + 6 实抓 fixture）；clippy/fmt/doc
+  零告警
+- English summary: 16/16 pytdx command coverage (report file via 0x06B9),
+  market-wide industry mapping (tdxhy.cfg), a wire fix for the 0x06B9
+  filename slot (104→100B; previously one-request-per-connection desync),
+  6 live hex fixtures, CI + English rustdoc with deny(missing_docs) +
+  bilingual README.
 
 ## [0.2.0] - 2026-11-03
 
@@ -84,5 +124,6 @@
 - MIT OR Apache-2.0 双许可、README（协议变更年表 / 深度表 / 快速开始）、
   CHANGELOG、rust-toolchain.toml（1.99.1）
 
+[0.3.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.3.0
 [0.2.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.2.0
 [0.1.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.1.0

@@ -77,7 +77,7 @@ pub(crate) fn today_ymd() -> u32 {
 ///   (`v[2..4] == [0,0] && v[5..11] == code`): head 11 bytes, then a
 ///   variable count of snapshot varints, then `num × 3` data varints that
 ///   must end exactly at the response end. The data block is located by
-///   forward exhaustion ([`locate_data_block`]) because the varint encoding
+///   forward exhaustion (`locate_data_block`) because the varint encoding
 ///   is not self-synchronizing.
 /// - **legacy format** — `num(u16) + skip(2) + num × 3` varints.
 ///

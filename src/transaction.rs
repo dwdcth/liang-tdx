@@ -39,6 +39,7 @@ const HISTORY_TRANSACTION_PREFIX: [u8; 12] = [
 /// Server-side page caps observed by injoyai/tdx (client.go GetMinuteTrade /
 /// GetHistoryMinuteTrade docstrings): 当日 1800 条/页，历史 2000 条/页.
 pub const TRANSACTION_PAGE_MAX: u16 = 1800;
+/// Page cap for the history endpoint (0x0FB5) — 2000 records per request.
 pub const HISTORY_TRANSACTION_PAGE_MAX: u16 = 2000;
 
 /// Build a 当日逐笔 request:

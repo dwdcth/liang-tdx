@@ -1,17 +1,22 @@
-//! TDX 全窗口单标的取数核心（从 `examples/tdx_backfill.rs` 提炼，2026-11
-//! 按需下载增量）。
+//! Full-window single-symbol fetch core with qfq (前复权) adjustment
+//! (extracted from `examples/tdx_backfill.rs`, 2026-11 on-demand download).
 //!
-//! 职责边界：**只做取数与前复权，不做任何落库**（duckdb/parquet 由调用方
-//! 处理——example 写 parquet，liang-api 按需下载直接写 bars 表）。example
-//! `tdx_backfill.rs` 与 `liang-api/src/leigong/backfill.rs` 共用本模块，
-//! 协议/因子细节只有这一份事实源。
+//! Scope: **fetch + forward-adjust only — no persistence** (duckdb/parquet
+//! is the caller's job: the example writes parquet, liang-api's on-demand
+//! download writes the bars table). The `tdx_backfill` example and
+//! `liang-api/src/leigong/backfill.rs` share this module as the single
+//! source of truth for protocol/factor details.
 //!
-//! 前复权口径（锚定最新价，与 baostock adjustflag=2 对齐）：
-//! - TDX 抓不复权价。除权因子来自 TDX xdxr 事件（category=1 除权除息，
-//!   fenhong/songzhuangu/peigu 均按每 10 股）+ TDX 日线前收盘：
+//! qfq convention (anchored to the latest price, matching baostock
+//! adjustflag=2):
+//! - TDX serves UNADJUSTED prices. Factors derive from TDX xdxr events
+//!   (category=1 除权除息; fenhong/songzhuangu/peigu all per-10-shares)
+//!   plus the TDX daily prev-close:
 //!   `r = (prev_close - fh/10 + pg/10*pgj) / (prev_close * (1 + sz/10 + pg/10))`
-//!   bar 日期 < ex_date 的价格 × 其后所有事件 r 的连乘积；ex-date 当天起
-//!   用新价（不乘）。输出四舍五入到分。volume 不复权（bars 表量纲 = 股）。
+//!   Prices on bar dates < ex_date are multiplied by the product of all
+//!   later events' `r`; from the ex-date on the new price is used (no
+//!   scaling). Output rounds to 0.01 元. Volume is NOT adjusted (bars-table
+//!   unit = shares).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -35,18 +40,27 @@ const DAILY_COUNT: u16 = 800;
 /// 时刻标记），日线 = `YYYY-MM-DD`。
 #[derive(Clone, Debug)]
 pub struct QfqBar {
+    /// Bar timestamp: minute bars = `YYYY-MM-DD HH:MM` (16 chars, end-of-
+    /// interval label); daily bars = `YYYY-MM-DD`.
     pub dt: String,
+    /// Adjusted open (元).
     pub open: f64,
+    /// Adjusted high (元).
     pub high: f64,
+    /// Adjusted low (元).
     pub low: f64,
+    /// Adjusted close (元).
     pub close: f64,
+    /// Raw volume (股; never adjusted).
     pub volume: f64,
+    /// Raw turnover amount (元).
     pub amount: f64,
 }
 
 /// 一次除权除息事件的本地因子记录（审计与复算）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FactorEvent {
+    /// Ex-date (`YYYY-MM-DD`); prices before it get scaled by `r`.
     pub ex_date: String,
     /// 单事件因子：bar 日期 < ex_date 的价格 × r。
     pub r: f64,
@@ -65,15 +79,21 @@ pub struct FactorEvent {
 /// 单标的全窗口取数产出（全部已前复权、已去重、按 dt 升序）。
 #[derive(Clone, Debug, Default)]
 pub struct SymbolBars {
+    /// 6-digit stock code.
     pub code: String,
+    /// 15-minute bars, dt ascending.
     pub bars_15m: Vec<QfqBar>,
+    /// 60-minute bars, dt ascending.
     pub bars_1h: Vec<QfqBar>,
     /// 日线（窗口过滤 + 同因子前复权；供 `<code>` + `daily` key 落库）。
     pub bars_1d: Vec<QfqBar>,
+    /// XDXR factor events used for the adjustment (audit trail).
     pub factors: Vec<FactorEvent>,
+    /// Non-fatal anomalies (missing prev-close, implausible factor, …).
     pub warnings: Vec<String>,
     /// 翻页页界重叠去重掉的 bar 数（审计）。
     pub dup_15m: usize,
+    /// 翻页页界重叠去重掉的 bar 数（审计, 60m leg）。
     pub dup_1h: usize,
 }
 
@@ -426,7 +446,9 @@ pub enum RefreshOutcome {
     /// 无窗口内因子事件：只需幂等写入当日 15m/60m（已过 qfq 管线，此时
     /// 为恒等变换）。
     Today {
+        /// Today's 15-minute bars (identity-adjusted).
         bars_15m: Vec<QfqBar>,
+        /// Today's 60-minute bars (identity-adjusted).
         bars_1h: Vec<QfqBar>,
     },
     /// 有窗口内因子事件：全窗重锚产物，调用方写 `min15m_`/`min1h_`/`daily`
