@@ -59,7 +59,15 @@ fn build_block_info_request_packs_offset_and_filename() {
     assert_eq!(size, BLOCK_DATA_CHUNK_SIZE);
     let name = std::str::from_utf8(&pkg[20..20 + 12]).unwrap();
     assert_eq!(name.trim_end_matches('\0'), "block_gn.dat");
-    assert_eq!(pkg.len(), 12 + 4 + 4 + 104);
+    // 12B prefix + offset(4) + size(4) + filename slot(100) = 120B total.
+    // The 0x6E length fields mean a 108-byte body — the 100-byte name slot
+    // is load-bearing: 104 bytes desyncs the server after every first
+    // chunk (fixed 2026-11-03, see protocol::build_block_info_request).
+    assert_eq!(pkg.len(), 12 + 4 + 4 + 100);
+    // Canary: the declared frame length (prefix bytes 6..8) must equal
+    // body_len + 2 — i.e. exactly 0x6E for this layout.
+    let declared = u16::from_le_bytes([pkg[6], pkg[7]]) as usize;
+    assert_eq!(declared, pkg.len() - 12 + 2);
 }
 
 #[test]

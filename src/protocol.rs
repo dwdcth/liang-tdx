@@ -1,3 +1,11 @@
+//! Pure wire codec for the TDX HQ protocol: request builders, response
+//! parsers, the server pool, and the 2026-09 two-packet setup handshake.
+//!
+//! Everything here is I/O-free aside from the handshake/stream helpers, so
+//! the whole module is unit-testable against captured hex fixtures. Layouts
+//! are cross-checked against pytdx (archive), rustdx v1.7.0, tdxrs and
+//! injoyai/tdx — see the per-function doc comments for the exact reference.
+
 use std::io::{Read, Write};
 
 use anyhow::{Result, anyhow};
@@ -124,19 +132,30 @@ const SETUP_CMD2: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
 ];
 
-// Message type constants
+// Message type constants (the command id embedded in each request frame).
+/// K-lines for stocks AND indices (`get_security_bars` family).
 pub const TYPE_KLINE: u16 = 0x052D;
+/// Batch real-time quotes with level-1 order book.
 pub const TYPE_QUOTE: u16 = 0x053E;
+/// Security list, one page of up to 1000 entries.
 pub const TYPE_CODE: u16 = 0x0450;
+/// Total security count per market (pagination terminator).
 pub const TYPE_COUNT: u16 = 0x044E;
+/// Call-auction snapshots (集合竞价; injoyai/tdx lineage).
 pub const TYPE_CALL_AUCTION: u16 = 0x056A;
+/// XDXR events (除权除息, gbbq).
 pub const TYPE_GBBQ: u16 = 0x000F;
+/// 30-field finance snapshot.
 pub const TYPE_FINANCE: u16 = 0x0010;
 
 // Block / Company-info message types (see research/tdx-sector-capability.md §2).
+/// Sector-file meta query (size + hash), one named `.dat` file.
 pub const TYPE_BLOCK_META: u16 = 0x02C5;
+/// Chunked file download — sector `.dat` files AND report files.
 pub const TYPE_BLOCK_DATA: u16 = 0x06B9;
+/// F10 company-info category menu.
 pub const TYPE_COMPANY_CAT: u16 = 0x02CF;
+/// F10 company-info section text content.
 pub const TYPE_COMPANY_CNT: u16 = 0x02D0;
 
 /// Read exactly `n` bytes from a TCP stream.
@@ -984,14 +1003,26 @@ pub fn build_block_meta_request(filename: &str) -> Vec<u8> {
 /// Callers loop with `offset += BLOCK_DATA_CHUNK_SIZE` until the full file
 /// has been fetched. `filename` is ASCII, e.g. `block_gn.dat`.
 pub fn build_block_info_request(filename: &str, offset: u32) -> Vec<u8> {
-    let mut pkg = Vec::with_capacity(12 + 4 + 4 + 104);
+    let mut pkg = Vec::with_capacity(12 + 4 + 4 + 100);
     pkg.extend_from_slice(&BLOCK_DATA_PREFIX);
     pkg.extend_from_slice(&offset.to_le_bytes());
     pkg.extend_from_slice(&BLOCK_DATA_CHUNK_SIZE.to_le_bytes());
-    // pytdx packs the filename into a fixed 104-byte (0x6E - 10) slot.
-    let mut name_buf = [0u8; 104];
+    // The length fields in BLOCK_DATA_PREFIX say 0x6E = 110, and the server
+    // reads `length - 2` = 108 body bytes: offset(4) + size(4) + a 100-byte
+    // filename slot (injoyai/tdx frame.go: `length = len(Data) + 2`,
+    // `FrameInfo` packs 8 + 0x6E - 10 = 108 bytes).
+    //
+    // FIXED 2026-11-03: this builder previously padded the filename to 104
+    // bytes (112-byte body) — the 4 stray tail bytes desynced the server's
+    // stream parser, so it closed the connection after EVERY first chunk.
+    // Single-chunk downloads worked; multi-chunk loops (block files, report
+    // files) silently survived only via per-chunk reconnect churn, and the
+    // zhb.zip report download (49 chunks) burned the server pool outright.
+    // Verified after the fix: zhb.zip = 1,445,306 bytes / 49 chunks on ONE
+    // connection, zero drops (examples/report_file_smoke.rs).
+    let mut name_buf = [0u8; 100];
     let bytes = filename.as_bytes();
-    let len = bytes.len().min(104);
+    let len = bytes.len().min(100);
     name_buf[..len].copy_from_slice(&bytes[..len]);
     pkg.extend_from_slice(&name_buf);
     pkg
