@@ -64,34 +64,44 @@ fn build_block_info_request_packs_offset_and_filename() {
 
 #[test]
 fn build_company_info_category_request_layout() {
-    let pkg = build_company_info_category_request(1, "000001", 1);
+    // pytdx wire layout (get_company_info_category.py): `<H6sI` after the
+    // 12-byte prefix — market u16, code 6B, zero u32. The old liang-tdx
+    // builder sent `market u8 + code + category u8`; fixed 2026-11-03
+    // against pytdx + injoyai/tdx (neither sends a category selector).
+    let pkg = build_company_info_category_request(1, "600000");
     assert_eq!(
         &pkg[..12],
         &[
             0x0C, 0x0F, 0x10, 0x9B, 0x00, 0x01, 0x0E, 0x00, 0x0E, 0x00, 0xCF, 0x02
         ]
     );
-    assert_eq!(pkg[12], 1); // market
-    let code = std::str::from_utf8(&pkg[13..13 + 6]).unwrap();
-    assert_eq!(code, "000001");
-    assert_eq!(pkg[19], 1); // category
+    assert_eq!(&pkg[12..14], &[0x01, 0x00]); // market u16 LE
+    let code = std::str::from_utf8(&pkg[14..20]).unwrap();
+    assert_eq!(code, "600000");
+    assert_eq!(&pkg[20..24], &[0, 0, 0, 0]); // trailing u32 zero
 }
 
 #[test]
 fn build_company_info_content_request_layout() {
-    let pkg = build_company_info_content_request("zjbh.txt", 0, 256);
+    // pytdx wire layout (get_company_info_content.py): `<H6sH80sIII` —
+    // market u16, code 6B, zero u16, filename 80B, start u32, length u32,
+    // zero u32. The old builder omitted market/code and used u16 offsets;
+    // fixed 2026-11-03.
+    let pkg = build_company_info_content_request(1, "600000", "zjbh.txt", 1024, 4096);
     assert_eq!(
         &pkg[..12],
         &[
             0x0C, 0x07, 0x10, 0x9C, 0x00, 0x01, 0x68, 0x00, 0x68, 0x00, 0xD0, 0x02
         ]
     );
-    let start = u16::from_le_bytes([pkg[12], pkg[13]]);
-    let length = u16::from_le_bytes([pkg[14], pkg[15]]);
-    assert_eq!(start, 0);
-    assert_eq!(length, 256);
-    let name = std::str::from_utf8(&pkg[16..16 + 8]).unwrap();
-    assert_eq!(name.trim_end_matches('\0'), "zjbh.txt");
+    assert_eq!(&pkg[12..14], &[0x01, 0x00]);
+    assert_eq!(&pkg[14..20], b"600000");
+    assert_eq!(&pkg[20..22], &[0, 0]);
+    let name = std::str::from_utf8(&pkg[22..30]).unwrap();
+    assert_eq!(name, "zjbh.txt");
+    assert_eq!(&pkg[102..106], &1024u32.to_le_bytes());
+    assert_eq!(&pkg[106..110], &4096u32.to_le_bytes());
+    assert_eq!(pkg.len(), 114);
 }
 
 // ---------- parsers ----------
@@ -178,8 +188,14 @@ fn parse_company_info_category_response_decodes_gbk() {
 
 #[test]
 fn parse_company_info_content_response_returns_decoded_text() {
+    // pytdx layout: 12-byte header, u16 content length at [10..12], GBK
+    // content from byte 12. (The old test fed a bare GBK body — the parser
+    // was fixed 2026-11-03 to slice the header like pytdx/injoyai do.)
     let gbk_text = gbk_bytes("行业: 银行\n地域: 深圳");
-    let out = parse_company_info_content_response(&gbk_text).unwrap();
+    let mut body = vec![0u8; 12];
+    body[10..12].copy_from_slice(&(gbk_text.len() as u16).to_le_bytes());
+    body.extend_from_slice(&gbk_text);
+    let out = parse_company_info_content_response(&body).unwrap();
     assert!(out.contains("银行"));
     assert!(out.contains("深圳"));
 }

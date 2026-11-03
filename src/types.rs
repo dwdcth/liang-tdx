@@ -83,6 +83,55 @@ pub struct MinuteBar {
     pub vol: i32,
 }
 
+/// A single tick-level transaction record (逐笔成交).
+///
+/// Ported from rustdx v1.7.0 (MIT) `transaction.rs` / `history_transaction.rs`,
+/// cross-checked against pytdx and injoyai/tdx (see `docs/injoyai-comparison.md`).
+///
+/// - `price` is reconstructed from cumulative varint deltas, scaled by the
+///   per-security price coefficient (A 股股票 0.01 元, 基金/ETF 0.001 元) —
+///   the same coefficient table the quotes parser uses.
+/// - `vol` is in 手 (lots of 100 shares).
+/// - `num` (成交单数) only exists on the 当日 endpoint; history responses
+///   carry no such field and report 0.
+/// - `buy_or_sell`: 0 = 买盘, 1 = 卖盘, 2 = 中性/汇总. ⚠️ 2026-09 实测历史
+///   逐笔中还会出现 5、8 等值（疑似集合竞价/特殊成交标记），服务器语义
+///   未公开——消费方应以 0/1 区分主买卖，其余值单独处理。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TransactionBar {
+    /// Time "HH:MM" (minute resolution — the protocol carries no seconds).
+    pub time: String,
+    /// Price (元).
+    pub price: f64,
+    /// Volume (手).
+    pub vol: i32,
+    /// 成交单数 (当日逐笔 only; history = 0).
+    pub num: i32,
+    /// 0=买盘, 1=卖盘, 2=中性盘 (see struct doc for anomalies).
+    pub buy_or_sell: i32,
+}
+
+/// One call-auction snapshot record (集合竞价, cmd 0x056A).
+///
+/// Wire semantics cross-checked against injoyai/tdx (MIT) `model_call_auction.go`:
+/// during 09:15–09:25 (opening) and 14:57–15:00 (SH closing) the server emits
+/// periodic snapshots of the indicative auction.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CallAuctionBar {
+    /// Time "HH:MM:SS" (second field lives in the record's last byte).
+    pub time: String,
+    /// Indicative matched price (元).
+    pub price: f64,
+    /// Matched volume at this price (手).
+    pub matched: u32,
+    /// Unmatched queue volume (手, absolute value).
+    pub unmatched: u32,
+    /// Side of the unmatched queue: `true` = 买盘排队 (bid surplus),
+    /// `false` = 卖盘排队 (ask surplus). The wire value is a signed i32;
+    /// negative means sell queue.
+    pub unmatched_is_buy: bool,
+}
+
 /// Stock info from the stock list API.
 #[derive(Debug, Clone)]
 pub struct StockInfo {

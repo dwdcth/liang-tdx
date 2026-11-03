@@ -8,6 +8,7 @@ use tracing;
 use crate::block_file;
 use crate::minute;
 use crate::protocol;
+use crate::transaction;
 use crate::types::*;
 
 /// How long a blacklisted server stays banned. 5 min matches our network's
@@ -628,6 +629,274 @@ impl TdxClient {
         };
 
         Ok(minute::parse_history_minute_time_response(&body))
+    }
+
+    /// Fetch today's tick-level transactions (当日逐笔成交), one page of at
+    /// most [`transaction::TRANSACTION_PAGE_MAX`] (1800) records starting at
+    /// `start`. Ported from rustdx v1.7.0 (MIT); see [`transaction`] for the
+    /// wire format and [`crate::types::TransactionBar`] for field semantics.
+    ///
+    /// No empty-response server rotation here (unlike [`Self::fetch_bars`]):
+    /// empty is legitimate (pre-open, non-trading day), matching the
+    /// minute-time convention.
+    pub fn fetch_transaction_data(
+        &mut self,
+        market: Market,
+        code: &str,
+        start: u16,
+        count: u16,
+    ) -> Result<Vec<TransactionBar>> {
+        let send_pkg = transaction::build_transaction_request(market as u8, code, start, count);
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("Transaction request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        Ok(transaction::parse_transaction_response(
+            &body,
+            market as u8,
+            code,
+        ))
+    }
+
+    /// Fetch ALL of today's transactions by paging at 1800/page until a short
+    /// page (injoyai `GetMinuteTradeAll` pattern). Best called after close —
+    /// during the session trades landing inside the pagination gap are missed.
+    pub fn fetch_transaction_all(
+        &mut self,
+        market: Market,
+        code: &str,
+    ) -> Result<Vec<TransactionBar>> {
+        let size = transaction::TRANSACTION_PAGE_MAX;
+        let mut pages = Vec::new();
+        let mut start: u32 = 0;
+        loop {
+            let page = self.fetch_transaction_data(market, code, start as u16, size)?;
+            let short = page.len() < size as usize;
+            pages.push(page);
+            if short {
+                break;
+            }
+            start += size as u32;
+            if start > u16::MAX as u32 {
+                break;
+            }
+        }
+        // start=0 is the NEWEST page (backward pagination, verified live
+        // 2026-11-03); reverse page order into chronological sequence.
+        let mut all = Vec::new();
+        for page in pages.into_iter().rev() {
+            all.extend(page);
+        }
+        Ok(all)
+    }
+
+    /// Fetch tick-level transactions for one historical trading day (历史逐笔
+    /// 成交), one page of at most [`transaction::HISTORY_TRANSACTION_PAGE_MAX`]
+    /// (2000) records. `date` is YYYYMMDD; non-trading days return empty.
+    /// Live depth reaches back to ~2000-06.
+    pub fn fetch_history_transaction_data(
+        &mut self,
+        market: Market,
+        code: &str,
+        start: u16,
+        count: u16,
+        date: u32,
+    ) -> Result<Vec<TransactionBar>> {
+        let send_pkg =
+            transaction::build_history_transaction_request(market as u8, code, start, count, date);
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("History transaction request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        Ok(transaction::parse_history_transaction_response(
+            &body,
+            market as u8,
+            code,
+        ))
+    }
+
+    /// Fetch ALL transactions of one historical trading day by paging at
+    /// 2000/page until a short page (injoyai `GetHistoryMinuteTradeDay`).
+    ///
+    /// Same backward pagination as [`Self::fetch_transaction_all`]: start=0
+    /// is the newest page; pages are reversed into chronological order
+    /// before returning (verified live 2026-11-03 on 000001 @20261030:
+    /// 4805 ticks spanning 09:2x–15:0x after reordering).
+    pub fn fetch_history_transaction_day(
+        &mut self,
+        market: Market,
+        code: &str,
+        date: u32,
+    ) -> Result<Vec<TransactionBar>> {
+        let size = transaction::HISTORY_TRANSACTION_PAGE_MAX;
+        let mut pages = Vec::new();
+        let mut start: u32 = 0;
+        loop {
+            let page =
+                self.fetch_history_transaction_data(market, code, start as u16, size, date)?;
+            let got = page.len();
+            let short = got < size as usize;
+            pages.push(page);
+            if short {
+                break;
+            }
+            start += size as u32;
+            if start > u16::MAX as u32 {
+                break;
+            }
+        }
+        let mut all = Vec::new();
+        for page in pages.into_iter().rev() {
+            all.extend(page);
+        }
+        Ok(all)
+    }
+
+    /// Fetch the day's call-auction snapshots (集合竞价, cmd `0x056A`):
+    /// indicative price / matched volume / unmatched queue per snapshot over
+    /// 09:15–09:25 (and SH closing 14:57–15:00). Absorbed from injoyai/tdx
+    /// (MIT) — the only other open implementation of this command; see
+    /// `docs/injoyai-comparison.md` §4-A3 for the live-verification status.
+    pub fn fetch_call_auction(
+        &mut self,
+        market: Market,
+        code: &str,
+    ) -> Result<Vec<CallAuctionBar>> {
+        let send_pkg = protocol::build_call_auction_request(market as u8, code);
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("Call-auction request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        protocol::parse_call_auction_response(&body)
+    }
+
+    /// Fetch the total number of securities in one market (cmd `0x044E`).
+    ///
+    /// This is the canonical termination condition for paginating
+    /// [`Self::fetch_stock_list`]: request pages of 1000 until
+    /// `start + page_len >= count`, instead of stopping at the first short
+    /// page (which a flaky server can produce early).
+    pub fn fetch_security_count(&mut self, market: Market) -> Result<u16> {
+        let send_pkg = protocol::build_security_count_request(market as u16);
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("Security-count request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        protocol::parse_security_count_response(&body)
+    }
+
+    /// Fetch the F10 category menu for one stock (cmd `0x02CF`): the list of
+    /// sections (公司概况 / 财务分析 / 分红扩股 …) with their host filenames
+    /// and byte ranges. Pass an entry to [`Self::fetch_company_info_content`]
+    /// to pull the text.
+    pub fn fetch_company_info_category(
+        &mut self,
+        market: Market,
+        code: &str,
+    ) -> Result<Vec<CompanyInfoCategory>> {
+        let send_pkg = protocol::build_company_info_category_request(market as u8, code);
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("F10 category request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        protocol::parse_company_info_category_response(&body)
+    }
+
+    /// Fetch a byte range of one F10 section's text (cmd `0x02D0`), GBK
+    /// decoded. `filename` / `start` / `length` come from
+    /// [`Self::fetch_company_info_category`].
+    pub fn fetch_company_info_content(
+        &mut self,
+        market: Market,
+        code: &str,
+        filename: &str,
+        start: u32,
+        length: u32,
+    ) -> Result<String> {
+        let send_pkg = protocol::build_company_info_content_request(
+            market as u8,
+            code,
+            filename,
+            start,
+            length,
+        );
+
+        let body = match self.send_and_recv(&send_pkg) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("F10 content request failed, reconnecting: {}", e);
+                self.send_and_recv_retry(&send_pkg)?
+            }
+        };
+
+        protocol::parse_company_info_content_response(&body)
+    }
+
+    /// Convenience: fetch one F10 section's full text (category lookup + one
+    /// content request per section).
+    ///
+    /// `section` matches a category name substring (e.g. `"公司概况"`); the
+    /// first category whose name contains it wins. `None` concatenates every
+    /// section. Returns an empty string when no section matches.
+    ///
+    /// Deliberately single-shot per section (no chunked download): the
+    /// server's `start`/`length` offsets are in GBK bytes, and advancing an
+    /// offset by a UTF-8-decoded length would desync on CJK text. F10
+    /// sections observed in the wild fit one response; revisit with raw-byte
+    /// chunking if a truncation is ever observed.
+    pub fn fetch_company_info(
+        &mut self,
+        market: Market,
+        code: &str,
+        section: Option<&str>,
+    ) -> Result<String> {
+        let cats = self.fetch_company_info_category(market, code)?;
+        let selected: Vec<_> = match section {
+            Some(want) => cats.iter().filter(|c| c.name.contains(want)).collect(),
+            None => cats.iter().collect(),
+        };
+        if selected.is_empty() {
+            return Ok(String::new());
+        }
+
+        let mut out = String::new();
+        for cat in selected {
+            let piece = self.fetch_company_info_content(
+                market,
+                code,
+                &cat.filename,
+                cat.start,
+                cat.length,
+            )?;
+            out.push_str(&piece);
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     /// Fetch all K-line bars for a date range by paginating backward from most recent.

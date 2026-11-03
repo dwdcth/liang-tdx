@@ -128,6 +128,8 @@ const SETUP_CMD2: &[u8] = &[
 pub const TYPE_KLINE: u16 = 0x052D;
 pub const TYPE_QUOTE: u16 = 0x053E;
 pub const TYPE_CODE: u16 = 0x0450;
+pub const TYPE_COUNT: u16 = 0x044E;
+pub const TYPE_CALL_AUCTION: u16 = 0x056A;
 pub const TYPE_GBBQ: u16 = 0x000F;
 pub const TYPE_FINANCE: u16 = 0x0010;
 
@@ -691,7 +693,7 @@ pub fn parse_quotes_response(body: &[u8]) -> Result<Vec<crate::types::Quote>> {
             .to_string();
 
         // Determine price coefficient based on security type
-        let coeff = get_security_coefficient(market, &code);
+        let coeff = security_coefficient(market, &code);
 
         quotes.push(crate::types::Quote {
             market,
@@ -995,35 +997,54 @@ pub fn build_block_info_request(filename: &str, offset: u32) -> Vec<u8> {
     pkg
 }
 
-/// Build a `GetCompanyInfoCategory` request for one stock.
+/// Build a `GetCompanyInfoCategory` request (F10 目录) for one stock.
 ///
-/// `category` is the 1-byte section selector (e.g. `1` for company intro).
-/// Returns the F10 menu entries available for this stock.
-pub fn build_company_info_category_request(market: u8, code: &str, category: u8) -> Vec<u8> {
-    let mut pkg = Vec::with_capacity(12 + 1 + 6 + 1);
+/// Wire layout per pytdx `get_company_info_category.py` (`<H6sI` after the
+/// 12-byte prefix — market u16, code 6B, zero u32) and injoyai/tdx
+/// `model_company.go` (`market u16 + code + 4 zero bytes`). The previous
+/// liang-tdx builder sent `market u8 + code + category u8`; the trailing
+/// "category" byte was a misread — neither reference client sends a section
+/// selector here (the response returns the WHOLE F10 menu).
+pub fn build_company_info_category_request(market: u8, code: &str) -> Vec<u8> {
+    let mut pkg = Vec::with_capacity(12 + 2 + 6 + 4);
     pkg.extend_from_slice(&COMPANY_CAT_PREFIX);
-    pkg.push(market);
+    pkg.extend_from_slice(&(market as u16).to_le_bytes());
     let code_bytes = pack_code(code);
     pkg.extend_from_slice(&code_bytes);
-    pkg.push(category);
+    pkg.extend_from_slice(&0u32.to_le_bytes());
     pkg
 }
 
-/// Build a `GetCompanyInfoContent` request.
+/// Build a `GetCompanyInfoContent` request (F10 文本内容).
 ///
-/// Fetches `length` bytes of an F10 section starting at `offset`, given the
-/// filename returned by `GetCompanyInfoCategory`. pytdx passes `start` and
-/// `length` as u16 LE; the filename is fixed 80 bytes (0x68 - 12 + 4 padding).
-pub fn build_company_info_content_request(name: &str, start: u16, length: u16) -> Vec<u8> {
-    let mut pkg = Vec::with_capacity(12 + 2 + 2 + 80);
+/// Fetches `length` bytes of an F10 section starting at `offset`, within the
+/// file named by `GetCompanyInfoCategory`. Wire layout per pytdx
+/// `get_company_info_content.py` (`<H6sH80sIII` after the 12-byte prefix —
+/// market u16, code 6B, zero u16, filename 80B, start u32, length u32, zero
+/// u32) and injoyai/tdx `model_company.go` (identical). The previous
+/// liang-tdx builder omitted market/code and used u16 offsets — never
+/// live-verified; fixed 2026-11-03 against both references.
+pub fn build_company_info_content_request(
+    market: u8,
+    code: &str,
+    name: &str,
+    start: u32,
+    length: u32,
+) -> Vec<u8> {
+    let mut pkg = Vec::with_capacity(12 + 2 + 6 + 2 + 80 + 4 + 4 + 4);
     pkg.extend_from_slice(&COMPANY_CNT_PREFIX);
-    pkg.extend_from_slice(&start.to_le_bytes());
-    pkg.extend_from_slice(&length.to_le_bytes());
+    pkg.extend_from_slice(&(market as u16).to_le_bytes());
+    let code_bytes = pack_code(code);
+    pkg.extend_from_slice(&code_bytes);
+    pkg.extend_from_slice(&0u16.to_le_bytes());
     let mut name_buf = [0u8; 80];
     let bytes = name.as_bytes();
     let len = bytes.len().min(80);
     name_buf[..len].copy_from_slice(&bytes[..len]);
     pkg.extend_from_slice(&name_buf);
+    pkg.extend_from_slice(&start.to_le_bytes());
+    pkg.extend_from_slice(&length.to_le_bytes());
+    pkg.extend_from_slice(&0u32.to_le_bytes());
     pkg
 }
 
@@ -1118,15 +1139,147 @@ pub fn parse_company_info_category_response(
 
 /// Parse the `GetCompanyInfoContent` response.
 ///
-/// Returns the GBK-decoded text body (trimmed of trailing NULs). The caller
-/// can further slice the text by the `start`/`length` returned from the
-/// category query if it needs only one sub-section.
+/// Wire layout per pytdx `get_company_info_content.py`: a 12-byte header
+/// whose last field is a u16 content length (at bytes [10..12]), followed by
+/// exactly `length` bytes of GBK text. Returns the decoded text (trailing
+/// NULs trimmed). Short/malformed bodies yield an empty string rather than
+/// an error — an empty F10 section is a legitimate server response.
 pub fn parse_company_info_content_response(body: &[u8]) -> Result<String> {
-    if body.is_empty() {
+    if body.len() < 12 {
         return Ok(String::new());
     }
-    let (text_cow, _, _) = encoding_rs::GBK.decode(body);
+    // SAFETY: guarded by the length check above.
+    let length = u16_from_le(&body[10..12]) as usize;
+    let end = (12 + length).min(body.len());
+    let (text_cow, _, _) = encoding_rs::GBK.decode(&body[12..end]);
     Ok(text_cow.trim_end_matches('\0').to_string())
+}
+
+// ============================================================
+// Security count (get_security_count, 0x044E)
+//
+// Wire layout per pytdx `get_security_count.py` (live example in its
+// docstring: SZ=6631 / SH=13115 as of the pytdx era) and injoyai/tdx
+// `model_count.go` (same trailing mystery constant 75 c7 33 01).
+// ============================================================
+
+/// Wire prefix for `GetSecurityCount` (`0c 0c 18 6c 00 01 08 00 08 00 4e 04`).
+const SECURITY_COUNT_PREFIX: [u8; 12] = [
+    0x0C, 0x0C, 0x18, 0x6C, 0x00, 0x01, 0x08, 0x00, 0x08, 0x00, 0x4E, 0x04,
+];
+
+/// Trailing 4-byte constant of the security-count request (meaning unknown —
+/// carried verbatim from pytdx / injoyai; both send `75 c7 33 01`).
+const SECURITY_COUNT_TAIL: [u8; 4] = [0x75, 0xC7, 0x33, 0x01];
+
+/// Build a `GetSecurityCount` request: total securities in one market.
+///
+/// This is the canonical termination condition for `GetSecurityList`
+/// pagination (`0x0450`): page until `start + page_len >= count`. Total
+/// packet = 12 prefix + market u16 + 4 tail = 18 bytes.
+pub fn build_security_count_request(market: u16) -> Vec<u8> {
+    let mut pkg = Vec::with_capacity(18);
+    pkg.extend_from_slice(&SECURITY_COUNT_PREFIX);
+    pkg.extend_from_slice(&market.to_le_bytes());
+    pkg.extend_from_slice(&SECURITY_COUNT_TAIL);
+    pkg
+}
+
+/// Parse the `GetSecurityCount` response: a single u16 LE count.
+pub fn parse_security_count_response(body: &[u8]) -> Result<u16> {
+    if body.len() < 2 {
+        return Err(anyhow!(
+            "security-count body too short: {} bytes",
+            body.len()
+        ));
+    }
+    Ok(u16_from_le(&body[0..2]))
+}
+
+// ============================================================
+// Call auction (集合竞价, 0x056A)
+//
+// Wire layout per injoyai/tdx (MIT) `protocol/model_call_auction.go` —
+// the only open-source implementation of this command found (not in
+// pytdx / mootdx / rustdx / tdxrs). Absorbed 2026-11-03; see
+// docs/injoyai-comparison.md §4-A3.
+// ============================================================
+
+/// Wire prefix for the call-auction request (`0c 06 18 75 00 01 1e 00 1e 00 6a 05`).
+///
+/// Reconstructed from injoyai's generic `Frame.Bytes()` writer for
+/// `Control01 + TypeCallAuction` (their captured example frame:
+/// `0c 00000000 01 1e00 1e00 6a05 …`). Length field = 0x1e = 30 = 28 data
+/// bytes + 2 type bytes.
+const CALL_AUCTION_PREFIX: [u8; 12] = [
+    0x0C, 0x06, 0x18, 0x75, 0x00, 0x01, 0x1E, 0x00, 0x1E, 0x00, 0x6A, 0x05,
+];
+
+/// Trailing 20 bytes of the call-auction request (carried verbatim from
+/// injoyai `callAuction.Frame`; `f4 01` = 500 = max requested snapshots).
+const CALL_AUCTION_TAIL: [u8; 20] = [
+    0x00, 0x00, 0x00, 0x00, //
+    0x03, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x00, 0x00, //
+    0xF4, 0x01, 0x00, 0x00, //
+];
+
+/// Build a call-auction request (集合竞价快照) for one stock.
+///
+/// The server responds with the day's auction snapshots: opening auction
+/// 09:15–09:25 (both markets) and closing auction 14:57–15:00 (SH observed
+/// in injoyai captures). Total packet = 12 prefix + market u16 + code 6B +
+/// 20 tail = 40 bytes.
+pub fn build_call_auction_request(market: u8, code: &str) -> Vec<u8> {
+    let mut pkg = Vec::with_capacity(40);
+    pkg.extend_from_slice(&CALL_AUCTION_PREFIX);
+    pkg.extend_from_slice(&(market as u16).to_le_bytes());
+    pkg.extend_from_slice(&pack_code(code));
+    pkg.extend_from_slice(&CALL_AUCTION_TAIL);
+    pkg
+}
+
+/// Parse the call-auction response: `num(u16)` + `num` rows of 16 bytes.
+///
+/// Row layout (injoyai `callAuction.Decode`, plus their 2026-08-06 signedness
+/// fix): `time(u16, h*60+m)` + `price(f32 LE, 元)` + `matched(u32 LE, 手)` +
+/// `unmatched(i32 LE, signed — positive = 买盘排队, negative = 卖盘排队)` +
+/// `pad(1B)` + `second(1B)`. The unmatched field MUST be read as a full
+/// signed i32: reading only the low 2 bytes flips the side for queues over
+/// 32767 手 (injoyai's exact regression, e.g. +109912 = 0x0001AD58 whose
+/// low half reads −21160).
+pub fn parse_call_auction_response(body: &[u8]) -> Result<Vec<crate::types::CallAuctionBar>> {
+    if body.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let num = u16_from_le(&body[0..2]) as usize;
+    let mut pos = 2usize;
+    let mut rows = Vec::with_capacity(num);
+
+    for _ in 0..num {
+        if pos + 16 > body.len() {
+            break;
+        }
+        // SAFETY: bounds-checked immediately above.
+        let minutes = u16_from_le(&body[pos..pos + 2]) as u32;
+        // SAFETY: f32::from_le_bytes on a fixed 4-byte slice.
+        let price = f32::from_le_bytes(body[pos + 2..pos + 6].try_into().unwrap()) as f64;
+        let matched = u32::from_le_bytes(body[pos + 6..pos + 10].try_into().unwrap());
+        let unmatched_raw = i32::from_le_bytes(body[pos + 10..pos + 14].try_into().unwrap());
+        let second = body[pos + 15];
+
+        rows.push(crate::types::CallAuctionBar {
+            time: format!("{:02}:{:02}:{:02}", minutes / 60, minutes % 60, second),
+            price,
+            matched,
+            unmatched: unmatched_raw.unsigned_abs(),
+            unmatched_is_buy: unmatched_raw >= 0,
+        });
+        pos += 16;
+    }
+
+    Ok(rows)
 }
 
 // ---- Helper functions ----
@@ -1164,7 +1317,11 @@ fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Determine price coefficient based on security type (matches tdxpy SECURITY_COEFFICIENT).
-fn get_security_coefficient(market: u8, code: &str) -> f64 {
+///
+/// Used by the quotes parser and the 逐笔成交 parser (transaction prices are
+/// cumulative varint deltas in the same coefficient units: 0.01 元 for stocks,
+/// 0.001 元 for funds — cross-validated against injoyai/tdx `basePrice`).
+pub(crate) fn security_coefficient(market: u8, code: &str) -> f64 {
     let prefix2 = if code.len() >= 2 { &code[0..2] } else { "" };
     if market == 0 {
         // SZ
@@ -1324,5 +1481,150 @@ mod tests {
         let bars = parse_kline_response(&body, CAT_DAILY, false).expect("parse daily");
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0].datetime, "2026-11-03");
+    }
+
+    // ---------------------------------------------------------------------
+    // security count（0x044E）请求/响应布局锁定（pytdx get_security_count.py）
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn test_build_security_count_request_layout() {
+        let pkg = build_security_count_request(0);
+        assert_eq!(pkg.len(), 18);
+        assert_eq!(
+            &pkg[..12],
+            &[
+                0x0C, 0x0C, 0x18, 0x6C, 0x00, 0x01, 0x08, 0x00, 0x08, 0x00, 0x4E, 0x04
+            ]
+        );
+        assert_eq!(&pkg[12..14], &[0x00, 0x00], "SZ market=0");
+        assert_eq!(&pkg[14..18], &[0x75, 0xC7, 0x33, 0x01]);
+        // SH market=1
+        assert_eq!(&build_security_count_request(1)[12..14], &[0x01, 0x00]);
+    }
+
+    #[test]
+    fn test_parse_security_count_response() {
+        // pytdx docstring 实抓样本：深市 6631 (0x19e7)、沪市 13115 (0x333b)。
+        assert_eq!(parse_security_count_response(&[0xe7, 0x19]).unwrap(), 6631);
+        assert_eq!(parse_security_count_response(&[0x3b, 0x33]).unwrap(), 13115);
+        assert!(parse_security_count_response(&[0x01]).is_err());
+    }
+
+    // ---------------------------------------------------------------------
+    // 集合竞价（0x056A）：布局 + injoyai 2026-08-06 实盘回归场景
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn test_build_call_auction_request_layout() {
+        let pkg = build_call_auction_request(0, "000001");
+        assert_eq!(pkg.len(), 40);
+        assert_eq!(&pkg[..12], &CALL_AUCTION_PREFIX);
+        assert_eq!(&pkg[12..14], &[0x00, 0x00]);
+        assert_eq!(&pkg[14..20], b"000001");
+        assert_eq!(&pkg[20..40], &CALL_AUCTION_TAIL);
+    }
+
+    /// injoyai model_call_auction_test.go 的实盘回归用例移植：未匹配量必须
+    /// 读满 4 字节有符号数（+109912 的低 16 位 0xAD58 = -21160 会翻转方向）。
+    #[test]
+    fn test_parse_call_auction_unmatched_side_and_width() {
+        let rec = |minute: u16, price: f32, matched: u32, unmatched: i32, sec: u8| -> Vec<u8> {
+            let mut b = vec![0u8; 16];
+            b[0..2].copy_from_slice(&minute.to_le_bytes());
+            b[2..6].copy_from_slice(&price.to_le_bytes());
+            b[6..10].copy_from_slice(&matched.to_le_bytes());
+            b[10..14].copy_from_slice(&unmatched.to_le_bytes());
+            b[15] = sec;
+            b
+        };
+        let mut body = vec![3u8, 0];
+        body.extend(rec(9 * 60 + 15, 11.75, 725, -78604, 0)); // 卖盘排队，|值|>32767
+        body.extend(rec(9 * 60 + 15, 11.70, 920, 414, 9)); //   买盘未匹配
+        body.extend(rec(9 * 60 + 24, 16.34, 5401, 109912, 57)); // 涨停一字买盘排队
+
+        let rows = parse_call_auction_response(&body).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].time, "09:15:00");
+        assert!((rows[0].price - 11.75).abs() < 1e-6);
+        assert_eq!(rows[0].matched, 725);
+        assert_eq!(rows[0].unmatched, 78604);
+        assert!(!rows[0].unmatched_is_buy, "负值=卖盘排队");
+        assert!(rows[1].unmatched_is_buy);
+        assert_eq!(rows[2].unmatched, 109912, "不得按 int16 截断");
+        assert!(
+            rows[2].unmatched_is_buy,
+            "正值=买盘排队，不得按 int16 截断翻转方向"
+        );
+        assert_eq!(rows[2].time, "09:24:57");
+    }
+
+    #[test]
+    fn test_parse_call_auction_truncated_no_panic() {
+        let mut body = vec![5u8, 0];
+        body.extend_from_slice(&[0u8; 10]); // 半条记录
+        let rows = parse_call_auction_response(&body).unwrap();
+        assert!(rows.is_empty());
+        assert!(parse_call_auction_response(&[]).unwrap().is_empty());
+    }
+
+    // ---------------------------------------------------------------------
+    // F10 请求布局（2026-11-03 修正后，与 pytdx `<H6sI` / `<H6sH80sIII` 对齐）
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn test_build_company_info_category_request_layout() {
+        let pkg = build_company_info_category_request(1, "600000");
+        assert_eq!(pkg.len(), 24);
+        assert_eq!(
+            &pkg[..12],
+            &[
+                0x0C, 0x0F, 0x10, 0x9B, 0x00, 0x01, 0x0E, 0x00, 0x0E, 0x00, 0xCF, 0x02
+            ]
+        );
+        assert_eq!(&pkg[12..14], &[0x01, 0x00], "market u16 LE");
+        assert_eq!(&pkg[14..20], b"600000");
+        assert_eq!(&pkg[20..24], &[0, 0, 0, 0], "trailing u32 zero");
+    }
+
+    #[test]
+    fn test_build_company_info_content_request_layout() {
+        let pkg = build_company_info_content_request(1, "600000", "zjbh.txt", 1024, 4096);
+        assert_eq!(pkg.len(), 12 + 2 + 6 + 2 + 80 + 4 + 4 + 4);
+        assert_eq!(
+            &pkg[..12],
+            &[
+                0x0C, 0x07, 0x10, 0x9C, 0x00, 0x01, 0x68, 0x00, 0x68, 0x00, 0xD0, 0x02
+            ]
+        );
+        assert_eq!(&pkg[12..14], &[0x01, 0x00], "market u16 LE");
+        assert_eq!(&pkg[14..20], b"600000");
+        assert_eq!(&pkg[20..22], &[0, 0]);
+        let name = std::str::from_utf8(&pkg[22..30]).unwrap();
+        assert_eq!(name, "zjbh.txt");
+        assert!(pkg[30..102].iter().all(|&b| b == 0));
+        assert_eq!(&pkg[102..106], &1024u32.to_le_bytes(), "start u32");
+        assert_eq!(&pkg[106..110], &4096u32.to_le_bytes(), "length u32");
+        assert_eq!(&pkg[110..114], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn test_parse_company_info_content_slices_length_header() {
+        // pytdx parseResponse: 跳 12B 头，[10..12] 为 u16 长度，内容 GBK。
+        let gbk = {
+            let (cow, _, _) = encoding_rs::GBK.encode("行业: 银行");
+            cow.into_owned()
+        };
+        let mut body = vec![0u8; 12];
+        body[10..12].copy_from_slice(&(gbk.len() as u16).to_le_bytes());
+        body.extend_from_slice(&gbk);
+        let text = parse_company_info_content_response(&body).unwrap();
+        assert!(text.contains("银行"));
+        // 短体（<12B）→ 空串不报错
+        assert!(
+            parse_company_info_content_response(&[0u8; 5])
+                .unwrap()
+                .is_empty()
+        );
     }
 }
