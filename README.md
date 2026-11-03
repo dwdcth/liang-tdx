@@ -32,6 +32,7 @@ origin repo's `.trellis/tasks/11-02-leigong-trading-system/research/tdx-depth-pr
 - **All 16 core pytdx standard-HQ commands** at client level — K-lines (stock + index, categories 0–11 incl. 1m/quarterly/yearly), batch 5-level quotes, security list + **security count** (`0x044E`, the canonical pagination terminator), finance snapshot, XDXR, current-day + history minute-time, current-day + history transactions, F10 category/content, sector block files, and **report-file download** (`0x06B9` chunked, pytdx `get_report_file` parity)
 - **Call auctions** (`0x056A`, ported from injoyai/tdx): opening 09:15–09:25 + SH closing auction snapshots with indicative price / matched / unmatched queue (incl. the >32767-lot sign-flip fix)
 - **Market-wide industry mapping** (`fetch_industry_mapping`): `tdxhy.cfg` → TDX-industry (`T`-prefixed) + Shenwan-industry (`X`-prefixed) code per stock — one download covers every listed name
+- **zhb.zip report family** (`fetch_zhb_reports` / `reports`): download TDX's post-close config/statistics bundle (~1.4 MB, 47 entries) and parse all seven SH/SZ datasets — sector index definitions `tdxzs.cfg`/`tdxzs3.cfg` (name → 880xxx/881xxx block-index id, the bridge `block_*.dat` lacks), concept aliases `tdxbk.cfg`, per-stock stats `tdxstat.cfg` (PE-TTM/static, dividend yield, 5/10/20/60-day + YTD change, …), money-flow + block membership `tdxstat2.cfg` (turnover, IPO price, 52-week range, owning block id), IPO subscriptions `xgsg.cfg`, and the uncapped special blocks `spblock.dat` (中证2000 / 国证2000 / 融资融券 constituents — no binary-format 400-member limit). Live 2026-11-03 capture: 604+1071 index defs, 8107 stat rows, 36 special blocks / 35362 members; whole pipeline ≈2 s
 - **Transactions** (`0x0FC5` current-day / `0x0FB5` history, ported from rustdx v1.7.0, cross-checked against pytdx + injoyai): price/volume/side per tick, auto-paging 1800/2000 per page, history back to ≈2000-06
 - **Minute-time dual format** (ported from rustdx v1.7.0, MIT): current-day auto-detects the 2026-09 format (pytdx still mis-parses it — first price 0.01) with legacy fallback; history minute-time per day, **measured depth ≈ year 2000 or listing date** — the deepest free historical minutes anywhere
 - **Lunch-break artifact fix**: TDX stamps the 11:30 morning-close bar with "13:00" (confirmed on 300063); the protocol layer unconditionally rewrites it to 11:30 — 13:00 is never a valid bar close on A-share minute series (injoyai has had a conditional variant since 2025-05; ours is order-independent and idempotent)
@@ -87,6 +88,16 @@ fn main() -> anyhow::Result<()> {
     // Market-wide industry classification (tdxhy.cfg, ~5300 rows)
     let hy = client.fetch_industry_mapping()?;
     println!("{} industry rows", hy.len());
+
+    // zhb.zip report bundle: sector index defs + per-stock stats/money-flow
+    // + IPO list + uncapped special blocks (中证2000 etc.)
+    let zhb = client.fetch_zhb_reports()?;
+    println!(
+        "{} sector indices, {} stat rows, {} special blocks",
+        zhb.sector_indices.len(),
+        zhb.stock_stats.len(),
+        zhb.special_blocks.len()
+    );
     Ok(())
 }
 ```
@@ -97,6 +108,7 @@ fn main() -> anyhow::Result<()> {
 cargo run --example smoke_test          # end-to-end: kline/quotes/list/xdxr/finance/index
 cargo run --example new_features_smoke  # transactions/call-auction/count/F10
 cargo run --example report_file_smoke   # report files + industry mapping + zhb.zip
+cargo run --example zhb_reports_smoke   # zhb.zip datasets: stats/money-flow/IPO/special blocks
 cargo run --example depth_probe         # real pagination depth (36-combo matrix)
 cargo run --example minute_smoke        # minute dual-format + history depth
 cargo run --example lunch_probe         # lunch-break artifact reproduction
@@ -134,6 +146,7 @@ liang repo's `build-optimization` doc).
 | `backfill` | Full-window fetch + xdxr qfq (no persistence — caller's job) |
 | `block_file` | Sector `.dat` parsing (concept/industry/region/style) |
 | `report_file` | Report-file download + tdxhy.cfg industry mapping |
+| `reports` | zhb.zip report-bundle datasets (sector index defs, per-stock stats, money-flow, IPO, special blocks) |
 | `types` | `KlineBar` / `Quote` / `XdxrEvent` / `MinuteBar` / `TransactionBar` / `CallAuctionBar` / `IndustryMapping` / market detection |
 
 ## Usage guidelines
@@ -189,6 +202,7 @@ MIT OR Apache-2.0, at your option. Data rights belong to the respective sources;
 - **pytdx 标准 16 命令全数客户端级覆盖**（K 线 / 五档 quotes / 列表 + 证券总数 / 财务 / xdxr / 分时当日 + 历史 / 逐笔当日 + 历史 / F10 目录 + 正文 / 板块文件 / **报表文件下载** `0x06B9`）
 - **集合竞价**（`0x056A`，injoyai 移植）：开盘 + 沪市收盘竞价逐快照（含 >32767 手方向翻转修复）
 - **全市场行业映射**（`fetch_industry_mapping`）：`tdxhy.cfg` 一次下载 ≈5300 行，每只股票的通达信行业（T 前缀）+ 申万行业（X 前缀）代码
+- **zhb.zip 报表族**（`fetch_zhb_reports` / `reports` 模块）：盘后配置统计总包一次下载（≈1.4MB / 47 条目）全解析——板块指数定义 `tdxzs.cfg`/`tdxzs3.cfg`（名称→880xxx/881xxx 板块指数 id，`block_*.dat` 缺的桥）、概念简称↔全称 `tdxbk.cfg`、个股统计 `tdxstat.cfg`（PE-TTM/静态、股息率、5/10/20/60 日与年初至今涨跌幅…）、资金流向+板块归属 `tdxstat2.cfg`（成交额、IPO 发行价、52 周高低、所属板块 id）、新股申购 `xgsg.cfg`、无上限专业板块 `spblock.dat`（中证2000 / 国证2000 / 融资融券成分——绕开二进制板块 400 成分帽）。2026-11-03 实测：604+1071 指数定义、8107 统计行、36 板块 / 35362 成分，全程 ≈2s
 - **逐笔成交**（rustdx v1.7.0 移植 + pytdx/injoyai 三方交叉校验）：当日 1800/页、历史 2000/页自动拼接，历史深度 ≈2000-06
 - **分时双格式**（rustdx 移植）：当日分时自动识别 2026-09 新格式（pytdx 至今误解析）+ 老格式回退；历史分时**实测深度 ≈2000 年或上市日**
 - **午休边界伪影修正**：当日 11:30 收盘 bar 被 TDX 盖 "13:00" 戳，协议层无条件改写为 11:30（幂等、时序无关）
@@ -203,4 +217,4 @@ MIT OR Apache-2.0, at your option. Data rights belong to the respective sources;
 
 ## 快速开始 / Examples / Backfill / 模块结构 / 使用守则 / Roadmap / 致谢 / 许可
 
-与英文版一一对应（代码与命令以英文版为准）：依赖 `liang-tdx = "0.3"`；examples 含 `report_file_smoke`；可选 `duckdb` feature 走 `tdx_backfill`；模块表多 `report_file`（报表下载 + 行业映射）；Roadmap Phase 1 的 rustdoc/CI/fixture 已完成；不吸收清单与致谢名单以英文版为准。MIT OR Apache-2.0 双许可，数据版权归各数据源，仅供研究。
+与英文版一一对应（代码与命令以英文版为准）：依赖 `liang-tdx = "0.3"`；examples 含 `report_file_smoke` / `zhb_reports_smoke`；可选 `duckdb` feature 走 `tdx_backfill`；模块表多 `report_file`（报表下载 + 行业映射）与 `reports`（zhb.zip 报表族解析）；Roadmap Phase 1 的 rustdoc/CI/fixture 已完成；不吸收清单与致谢名单以英文版为准。MIT OR Apache-2.0 双许可，数据版权归各数据源，仅供研究。

@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "liang-tdx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1011,6 +1011,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "zip",
 ]
 
 [[package]]

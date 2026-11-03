@@ -1,6 +1,6 @@
 [package]
 name = "liang-tdx"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,11 @@ chrono = "0.4.44"
 flate2 = "1.1.9"
 encoding_rs = "0.8.35"
 serde = { version = "1.0.229", features = ["derive"] }
+# zhb.zip unpacking for the report-family parsers (src/reports.rs).
+# Version pinned to what the lock already carried (6.0.0); read-only use, so
+# only the flate2 (pure-Rust miniz_oxide) deflate backend is enabled — the
+# default feature set would pull aes/bzip2/lzma/ppmd/zstd/xz for nothing.
+zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 
 # Optional: only used by the `tdx_backfill` example (breakpoint-state JSON
 # + parquet/duckdb persistence). All of it sits behind the `duckdb` feature

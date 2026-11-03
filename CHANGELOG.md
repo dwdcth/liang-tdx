@@ -4,6 +4,45 @@
 历史把主仓库中 liang-tdx 相关提交按主题归并（原 commit 哈希保留可溯）。
 （English summary per release at the end of each section.）
 
+## [0.3.1] - 2026-11-03
+
+### zhb.zip 报表族解析层（用户拍板纳入）
+
+- **新模块 `src/reports`**：`zhb.zip` 盘后配置统计总包下载 → 解压 → 全数据集
+  解析。下载复用 `fetch_report_file`（0x06B9 分块，A5 修复后单连接 2s /
+  1.4MB / 47 条目）；解压新增 `zip` 依赖（锁 6.0.0，`default-features =
+  false` 只开 `deflate-flate2` 纯 Rust 后端，不带 aes/bzip2/lzma/zstd）
+- **七个数据集**（格式按 2026-11-03 实抓 zhb.zip 字节级核对，语义对照
+  injoyai/tdx MIT `model_block/model_stat/model_xgsg/model_spblock.go`）：
+  - `tdxzs.cfg`/`tdxzs3.cfg` → `SectorIndexDef`（板块名→880xxx/881xxx
+    板块指数 id——`block_*.dat` 缺的名称→id 桥；604+1071 行）
+  - `tdxbk.cfg` → `SectorAlias`（概念简称↔全称，block_gn 与 tdxzs 的
+    二跳桥；58 行）
+  - `tdxstat.cfg` → `StockStat`（个股综合统计 35 列：PE-TTM/静态、股息率、
+    连涨跌天数、当日与 5/10/20/60 日、年初至今涨跌幅——injoyai 对腾讯实盘
+    核验过的字段同名落地，未核验列留在 `fields`；8107 行全市场）
+  - `tdxstat2.cfg` → `StockMoneyFlow`（21 列：今日/昨日成交额(万元)、
+    所属板块指数 id、IPO 发行价、52 周高低；8107 行）
+  - `xgsg.cfg` → `IpoEntry`（新股申购 18 列，10 行）
+  - `spblock.dat` → `SpecialBlock`（专业板块，GBK 文本无 400 成分帽：
+    36 板块 / 35362 成分，含中证2000 / 国证2000 / 融资融券 4490 只）
+- **API**：`TdxClient::fetch_zhb_reports()` 一步到位；纯函数
+  `unpack_zhb` / `parse_zhb_reports` / `parse_zhb_{tdxzs,tdxbk,tdxstat,
+  tdxstat2,xgsg,spblock}` 全部 pub（幂等可复用）；类型 serde 可序列化，
+  原始 `fields` 列全量保留
+- **测试**：每格式 ≥1 个实抓 hex fixture（2026-11-03 抓取内嵌，GBK 原字节）
+  + 坏行/空槽防御 + 内存 zip 往返 + 幂等性，9 个新测试
+- **example `zhb_reports_smoke`**：全族真实跑通，输出各数据集行数与样例行
+- 注：任务原文写 `spblock.cfg`，实抓文件名是 **`spblock.dat`**（以实抓为准）
+
+**English**: new `src/reports` module parses the zhb.zip post-close bundle
+(7 datasets: sector index defs, concept aliases, per-stock stats, money-flow,
+IPO list, uncapped special blocks) over the existing 0x06B9 download path;
+adds the `zip` crate (6.0.0, deflate-flate2 only), `fetch_zhb_reports()` +
+pure idempotent parsers, 9 tests with real-captured GBK fixtures, and a live
+smoke example. Real 2026-11-03 counts: 604+1071 index defs, 8107 stat rows,
+36 special blocks / 35362 members, whole pipeline ≈2s.
+
 ## [0.3.0] - 2026-11-03
 
 ### pytdx 16 命令矩阵 100% + 协议帧修复 + 开源基建

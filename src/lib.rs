@@ -15,8 +15,10 @@
 //! company info (category/content), XDXR (除权除息), finance snapshot,
 //! sector block files (meta + chunked data), and report-file download.
 //! Extras beyond the pytdx matrix: call-auction snapshots (`0x056A`), the
-//! online qfq (前复权) pipeline in [`backfill`], and market-wide industry
-//! classification via [`client::TdxClient::fetch_industry_mapping`].
+//! online qfq (前复权) pipeline in [`backfill`], market-wide industry
+//! classification via [`client::TdxClient::fetch_industry_mapping`], and the
+//! zhb.zip report family via [`client::TdxClient::fetch_zhb_reports`] /
+//! [`reports`].
 //!
 //! # Architecture
 //!
@@ -31,6 +33,8 @@
 //! - [`backfill`] — full-window backfill orchestration incl. qfq.
 //! - [`minute`], [`transaction`] — wire codecs for the two varint families.
 //! - [`block_file`], [`report_file`] — sector-file and report-file payloads.
+//! - [`reports`] — zhb.zip report-bundle datasets (sector index defs,
+//!   per-stock stats/money-flow, IPO list, special blocks).
 //!
 //! # Quick start
 //!
@@ -56,6 +60,7 @@ pub mod health;
 pub mod minute;
 pub mod protocol;
 pub mod report_file;
+pub mod reports;
 pub mod transaction;
 pub mod types;
 pub use client::TdxClient;

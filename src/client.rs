@@ -1254,6 +1254,22 @@ impl TdxClient {
         }
         Ok(report_file::parse_tdxhy_cfg(&raw))
     }
+
+    /// Download `zhb.zip`, unpack and parse every report dataset in one call —
+    /// injoyai `GetZHBFiles` (+ per-dataset `Get*`) parity.
+    ///
+    /// One `0x06B9` chunked download (~1.4 MB / 49 chunks, single connection
+    /// after the A5 frame fix), then the pure [`crate::reports`] parsers:
+    /// sector index definitions (`tdxzs.cfg`/`tdxzs3.cfg`), concept-sector
+    /// aliases (`tdxbk.cfg`), per-stock stats (`tdxstat.cfg`), money-flow +
+    /// block membership (`tdxstat2.cfg`), IPO subscriptions (`xgsg.cfg`) and
+    /// the uncapped special blocks (`spblock.dat`). The raw archive entries
+    /// ride along in [`crate::reports::ZhbReports::files`].
+    pub fn fetch_zhb_reports(&mut self) -> Result<crate::reports::ZhbReports> {
+        let raw = self.fetch_report_file(report_file::filenames::ZHB_ZIP)?;
+        let files = crate::reports::unpack_zhb(&raw)?;
+        Ok(crate::reports::parse_zhb_reports(&files))
+    }
 }
 
 impl Default for TdxClient {

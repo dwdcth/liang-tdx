@@ -41,7 +41,7 @@ injoyai 标准行情命令（`protocol/const.go` + model_*.go）：connect/heart
 | F10 目录/内容 | ✅ 本次补 client 入口 | 并据 pytdx/injoyai **修正了我们原请求布局的两处错误**（见 §4-A2） |
 | 北交所代码 | ❌ 不吸收 | GetCodeAll 走 zhb.zip 的 tdxbjmore.cfg 绕过 market=2 超时；liang 只做沪深 A 股，暂无需求 |
 | exhq 扩展行情（期货/港股，7727 端口） | ❌ 不吸收 | 独立握手+11 命令+市场 schema，≥1-2 周；非目标用户，README roadmap 已明示 out-of-scope |
-| zhb.zip 报表族（tdxzs/tdxbk/tdxstat/tdxstat2/xgsg/spblock） | ❌ 暂不吸收 | 有价值（板块指数 id 映射、中证 2000 大指数成分、资金流向），但 liang 板块需求已由 block_*.dat 覆盖；列入观察 |
+| zhb.zip 报表族（tdxzs/tdxbk/tdxstat/tdxstat2/xgsg/spblock） | ✅ **v0.3.1 吸收**（`src/reports.rs`，用户 2026-11-03 拍板纳入）：板块指数 id 映射、全市场个股统计/资金流向、IPO 申购、无上限专业板块成分（中证2000 等）；格式按 2026-11-03 实抓 zhb.zip 字节级核对 + injoyai 字段语义（其已核验字段同步落地，未核验字段留在 `fields` 原始列） |
 | 心跳保活 | ❌ 不吸收 | 设计取向不同：我们 per-use 短连接（TdxClientFactory），无长连可跳 |
 | 历史分时 0x051D 当日 | — | 双方都绕开：injoyai `GetMinute` 注释"解析好像不对"直接转历史分时；我们做了新格式双路径解析（差异点） |
 
@@ -88,7 +88,7 @@ injoyai 标准行情命令（`protocol/const.go` + model_*.go）：connect/heart
 
 ## 6. 不吸收项与理由（对外口径）
 
-- **exhq 扩展行情**、**北交所**、**zhb.zip 报表族**、**心跳长连**：见 §3 表。均已在 README Roadmap/致谢中留档。
+- **exhq 扩展行情**、**北交所**、**心跳长连**：见 §3 表。均已在 README Roadmap/致谢中留档。（zhb.zip 报表族原列此处，v0.3.1 已吸收为 `src/reports.rs`。）
 - injoyai 的 `GetMinute`（当日分时 0x051D）自己也标记"解析好像不对"绕道历史分时——我们在此端点有可用的 2026-09 新格式双路径解析，是我们的差异点而非缺口。
 
 ---
