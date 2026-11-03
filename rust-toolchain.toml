@@ -1,0 +1,4 @@
+[toolchain]
+# Aligned with the liang workspace dev host (mise-managed rust 1.99.1).
+channel = "1.99.1"
+profile = "minimal"

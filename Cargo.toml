@@ -1,0 +1,39 @@
+[package]
+name = "liang-tdx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "MIT OR Apache-2.0"
+description = "Rust client for the TDX (通达信) HQ market-data protocol — the only open implementation supporting the post-2026-09-10 server handshake"
+readme = "README.md"
+repository = "https://github.com/banshan/liang-tdx"
+keywords = ["tdx", "tongdaxin", "a-share", "stock", "market-data"]
+categories = ["api-bindings", "parser-implementations"]
+
+# Dependency versions are aligned with the liang workspace Cargo.lock at
+# extraction time (2026-11-03) to avoid behavior drift; this repo carries its
+# own Cargo.lock pinning exactly those versions.
+[dependencies]
+anyhow = "1.0.104"
+tracing = "0.1.44"
+chrono = "0.4.44"
+flate2 = "1.1.9"
+encoding_rs = "0.8.35"
+serde = { version = "1.0.229", features = ["derive"] }
+
+# Optional: only used by the `tdx_backfill` example (breakpoint-state JSON
+# + parquet/duckdb persistence). All of it sits behind the `duckdb` feature
+# so the library itself stays a pure-Rust build with zero C dependencies —
+# and so downstream workspaces can run the example via a feature-enabled
+# path dependency (cargo refuses `--features` on non-member packages).
+duckdb = { version = "1.10503.1", optional = true }
+serde_json = { version = "1.0.154", optional = true }
+
+[features]
+default = []
+# Enables the tdx_backfill example's DuckDB persistence path.
+duckdb = ["dep:duckdb", "dep:serde_json"]
+
+[[example]]
+name = "tdx_backfill"
+required-features = ["duckdb"]
