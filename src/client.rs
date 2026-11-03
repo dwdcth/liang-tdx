@@ -79,6 +79,28 @@ impl TdxClient {
         }
     }
 
+    /// Adopt an already-connected, already-handshaked TCP stream as this
+    /// client's transport.
+    ///
+    /// The caller owns the TCP connect and the [`protocol::send_setup`]
+    /// handshake; this constructor only wires the stream in (`connected`
+    /// becomes `true`, server index is unknown and reported as 0). Intended
+    /// for wrappers that establish connections their own way — e.g. the
+    /// [`crate::persistent`] layer's mock tests — and for downstream test
+    /// doubles. Callers that do not want the inner cross-server retry /
+    /// blacklist machinery firing against the unknown server should also
+    /// call [`Self::set_simple_mode`] right after this.
+    pub fn from_stream(stream: TcpStream) -> Self {
+        Self {
+            stream: Some(stream),
+            server_index: 0,
+            connected: true,
+            health: None,
+            blacklist: HashMap::new(),
+            simple_mode: false,
+        }
+    }
+
     /// Enable / disable simple mode (skip the built-in cross-server retry:
     /// callers that drive their own per-server retry loop should enable it).
     ///

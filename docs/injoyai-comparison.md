@@ -42,7 +42,7 @@ injoyai 标准行情命令（`protocol/const.go` + model_*.go）：connect/heart
 | 北交所代码 | ❌ 不吸收 | GetCodeAll 走 zhb.zip 的 tdxbjmore.cfg 绕过 market=2 超时；liang 只做沪深 A 股，暂无需求 |
 | exhq 扩展行情（期货/港股，7727 端口） | ❌ 不吸收 | 独立握手+11 命令+市场 schema，≥1-2 周；非目标用户，README roadmap 已明示 out-of-scope |
 | zhb.zip 报表族（tdxzs/tdxbk/tdxstat/tdxstat2/xgsg/spblock） | ✅ **v0.3.1 吸收**（`src/reports.rs`，用户 2026-11-03 拍板纳入）：板块指数 id 映射、全市场个股统计/资金流向、IPO 申购、无上限专业板块成分（中证2000 等）；格式按 2026-11-03 实抓 zhb.zip 字节级核对 + injoyai 字段语义（其已核验字段同步落地，未核验字段留在 `fields` 原始列） |
-| 心跳保活 | ❌ 不吸收 | 设计取向不同：我们 per-use 短连接（TdxClientFactory），无长连可跳 |
+| 心跳保活 | ✅ **v0.4.0 长连模式吸收（改造）**（`src/persistent.rs`）：保活命令不用其 `0x0004` 心跳帧，用真实数据命令 `get_security_count`（18B/2B）；仅空闲触发 | 2026-11-03 双模式定稿：交互轮询走长连（`TdxPersistentClient`），批量回补仍 per-use 短连（Factory）。取舍表见 `docs/persistent-mode.md` |
 | 历史分时 0x051D 当日 | — | 双方都绕开：injoyai `GetMinute` 注释"解析好像不对"直接转历史分时；我们做了新格式双路径解析（差异点） |
 
 ## 4. 吸收产物（本次实现）
@@ -84,11 +84,11 @@ injoyai 标准行情命令（`protocol/const.go` + model_*.go）：connect/heart
 | 其 41 台服务器 IP ⊂ 我们 43 台新代池（严格子集，2024-11 起在用） | — | 佐证"云池 2024-11 即社区已知"，我们的差异化在治理而非清单本身 |
 | `GetKlineMinute241Until`：把 9:25 集合竞价从 9:30 分钟 K 剥离成独立 9:30 bar | 无 | 有意思的口径细节；等雷公系统出现对开盘 bar 的口径争议时再评估 |
 | kline 分钟量 ÷100（股→手）、可转债例外表 | 我们的 K 线 vol=股（已文档化） | 口径不同非错误；交叉对比时注意（已写入 README 单位注记） |
-| 30s 心跳长连接 + 断线重连 redial | per-use 短连接 | 设计取向不同，维持 |
+| 30s 心跳长连接 + 断线重连 redial | ✅ v0.4.0 以改造形式吸收（`src/persistent.rs`：心跳改用 `get_security_count`、仅空闲触发；重连为有界 episode + 降级短连 + 自愈晋升） | MsgID 多路复用仍不吸收（下行）；批量路径维持 per-use 短连 |
 
 ## 6. 不吸收项与理由（对外口径）
 
-- **exhq 扩展行情**、**北交所**、**心跳长连**：见 §3 表。均已在 README Roadmap/致谢中留档。（zhb.zip 报表族原列此处，v0.3.1 已吸收为 `src/reports.rs`。）
+- **exhq 扩展行情**、**北交所**：见 §3 表。均已留档。（zhb.zip 报表族原列此处，v0.3.1 已吸收为 `src/reports.rs`；心跳长连原列此处，v0.4.0 已以改造形式吸收为 `src/persistent.rs`——心跳命令与重连语义均不同。）
 - injoyai 的 `GetMinute`（当日分时 0x051D）自己也标记"解析好像不对"绕道历史分时——我们在此端点有可用的 2026-09 新格式双路径解析，是我们的差异点而非缺口。
 
 ---

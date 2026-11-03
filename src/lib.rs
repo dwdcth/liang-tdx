@@ -29,6 +29,9 @@
 //!   retry/reconnect semantics and the `fetch_*` API surface.
 //! - [`factory`] — [`factory::TdxClientFactory`]: per-use fresh connections,
 //!   probe cache and a two-layer server blacklist.
+//! - [`persistent`] — [`persistent::TdxPersistentClient`]: long-lived
+//!   connection mode with idle heartbeat, reconnect episodes, degrade
+//!   fallback and high-frequency polling watchers.
 //! - [`health`] — parallel all-pool handshake probing with RTT ranking.
 //! - [`backfill`] — full-window backfill orchestration incl. qfq.
 //! - [`minute`], [`transaction`] — wire codecs for the two varint families.
@@ -58,6 +61,7 @@ pub mod client;
 pub mod factory;
 pub mod health;
 pub mod minute;
+pub mod persistent;
 pub mod protocol;
 pub mod report_file;
 pub mod reports;
@@ -66,6 +70,10 @@ pub mod types;
 pub use client::TdxClient;
 pub use factory::TdxClientFactory;
 pub use health::{SharedHealth, TdxServerHealth, new_shared};
+pub use persistent::{
+    ConnectProvider, FactoryConnectProvider, PersistentConfig, PersistentStats,
+    TdxPersistentClient, WatchHandle,
+};
 pub use types::{
     BlockFileMeta, CallAuctionBar, CompanyInfoCategory, FinanceInfo, IndustryMapping, KlineBar,
     KlineType, Market, MinuteBar, Quote, SectorEntry, SectorKind, StockInfo, TransactionBar,

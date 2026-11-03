@@ -38,6 +38,7 @@ origin repo's `.trellis/tasks/11-02-leigong-trading-system/research/tdx-depth-pr
 - **Lunch-break artifact fix**: TDX stamps the 11:30 morning-close bar with "13:00" (confirmed on 300063); the protocol layer unconditionally rewrites it to 11:30 — 13:00 is never a valid bar close on A-share minute series (injoyai has had a conditional variant since 2025-05; ours is order-independent and idempotent)
 - **81 servers** (38 legacy + 43×2026-gen, `HQ_SERVERS` ground truth) + all-pool parallel handshake probing, RTT-sorted registry, blacklist with self-healing
 - `TdxClientFactory`: fresh connection per use + probe cache (10min TTL) + independent expiring blacklist (30min) — a timed-out blocking task only strands its own connection
+- **`TdxPersistentClient` (v0.4.0, long-connection realtime mode)**: one reused TCP connection + idle `get_security_count` heartbeat (30s) + bounded reconnect episodes with exponential backoff + degrade-to-factory fallback that self-heals back to long mode; `watch_quotes` polls level-1 quotes on a dedicated thread (3s target). Connection acquisition delegates to the factory — shared probe cache + blacklist. Tradeoff table: `docs/persistent-mode.md`
 - `backfill` module: full-window single-symbol fetch + **xdxr forward adjustment (qfq)** (`r = (prev_close - fh/10 + pg/10*pgj) / (prev_close * (1 + sz/10 + pg/10))` chained, anchored to the latest price, aligned with baostock adjustflag=2, rounded to 0.01 元, volume unadjusted)
 - **Live-captured hex regression fixtures** (`tests/live_fixtures.rs`): kline/quotes/xdxr/finance/report-chunk bodies from 2026-gen servers — the first line of defense against the next encoding switch
 
@@ -59,7 +60,7 @@ Units: k-line vol = shares, amount = 元 (f32, ~256-元 quantization on large va
 
 ```toml
 [dependencies]
-liang-tdx = "0.3"   # until published, use the git dependency:
+liang-tdx = "0.4"   # until published, use the git dependency:
                     # liang-tdx = { git = "https://github.com/dwdcth/liang-tdx" }
 ```
 
@@ -109,6 +110,7 @@ cargo run --example smoke_test          # end-to-end: kline/quotes/list/xdxr/fin
 cargo run --example new_features_smoke  # transactions/call-auction/count/F10
 cargo run --example report_file_smoke   # report files + industry mapping + zhb.zip
 cargo run --example zhb_reports_smoke   # zhb.zip datasets: stats/money-flow/IPO/special blocks
+cargo run --example persistent_smoke   # long-connection mode: 60s x 3s quote watch + reuse stats
 cargo run --example depth_probe         # real pagination depth (36-combo matrix)
 cargo run --example minute_smoke        # minute dual-format + history depth
 cargo run --example lunch_probe         # lunch-break artifact reproduction
@@ -140,6 +142,7 @@ liang repo's `build-optimization` doc).
 | `protocol` | Wire codec, handshake, server list (single source of truth) |
 | `client` | `TdxClient`: connect / retry / blacklist / every fetch entry point |
 | `factory` | `TdxClientFactory`: per-use fresh connections + health cache |
+| `persistent` | `TdxPersistentClient`: long connection + heartbeat + reconnect/degrade + `watch_quotes` polling |
 | `health` | 81-server parallel probe + RTT-sorted registry |
 | `minute` | Minute-time dual-format codec (rustdx port, 2 live hex fixtures) |
 | `transaction` | Transactions current-day/history (rustdx port + injoyai semantics, 2 live fixtures) |
@@ -153,6 +156,7 @@ liang repo's `build-optimization` doc).
 
 - TDX public servers have no SLA and no auth: bring your own politeness rate limit (the backfill paths self-limit to ~10 req/s)
 - For long jobs use per-use fresh connections (`TdxClientFactory`) and trade up to a new client on failure instead of retrying a dead one
+- For intraday quasi-realtime polling use `TdxPersistentClient` (`watch_quotes`, 3s target) — one reused connection + heartbeat; see `docs/persistent-mode.md` for the long-vs-short tradeoff table
 - Early-warning for the next protocol change: run a daily canary with one minimal request per handshake family; the empty-body signature (`20 03`) is the alarm
 
 ## Roadmap
@@ -208,6 +212,7 @@ MIT OR Apache-2.0, at your option. Data rights belong to the respective sources;
 - **午休边界伪影修正**：当日 11:30 收盘 bar 被 TDX 盖 "13:00" 戳，协议层无条件改写为 11:30（幂等、时序无关）
 - **81 条服务器** + 全池并行握手探测、RTT 排序、双层黑名单与自愈
 - `TdxClientFactory`：per-use 新鲜连接 + 健康缓存（10min）+ 独立黑名单（30min）
+- **`TdxPersistentClient`（v0.4.0 长连实时模式）**：一条复用 TCP 连接 + 空闲心跳（30s，`get_security_count`）+ 有界指数退避重连 episode + 耗尽降级短连（自愈晋升回长连）；`watch_quotes` 专用线程高频轮询（目标 3s）。连接获取委托 Factory，共享探测缓存与黑名单；取舍表见 `docs/persistent-mode.md`
 - `backfill`：全窗口取数 + **xdxr 前复权**（锚定最新价，对齐 baostock adjustflag=2，四舍五入到分，量不复权）
 - **实抓 hex 回归资产**（`tests/live_fixtures.rs`）：K 线 / quotes / xdxr / 财务 / 报表块 5 组 2026 新代实盘样本
 
@@ -217,4 +222,4 @@ MIT OR Apache-2.0, at your option. Data rights belong to the respective sources;
 
 ## 快速开始 / Examples / Backfill / 模块结构 / 使用守则 / Roadmap / 致谢 / 许可
 
-与英文版一一对应（代码与命令以英文版为准）：依赖 `liang-tdx = "0.3"`；examples 含 `report_file_smoke` / `zhb_reports_smoke`；可选 `duckdb` feature 走 `tdx_backfill`；模块表多 `report_file`（报表下载 + 行业映射）与 `reports`（zhb.zip 报表族解析）；Roadmap Phase 1 的 rustdoc/CI/fixture 已完成；不吸收清单与致谢名单以英文版为准。MIT OR Apache-2.0 双许可，数据版权归各数据源，仅供研究。
+与英文版一一对应（代码与命令以英文版为准）：依赖 `liang-tdx = "0.4"`；examples 含 `persistent_smoke`（长连 60s×3s 观察冒烟）；可选 `duckdb` feature 走 `tdx_backfill`；模块表多 `persistent`（长连 + 心跳 + 重连/降级 + `watch_quotes` 轮询）；Roadmap Phase 1 的 rustdoc/CI/fixture 已完成；不吸收清单与致谢名单以英文版为准。MIT OR Apache-2.0 双许可，数据版权归各数据源，仅供研究。

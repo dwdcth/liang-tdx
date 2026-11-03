@@ -4,6 +4,55 @@
 历史把主仓库中 liang-tdx 相关提交按主题归并（原 commit 哈希保留可溯）。
 （English summary per release at the end of each section.）
 
+## [0.4.0] - 2026-11-03
+
+### TdxPersistentClient 长连实时模式（双模式定稿：长连 + 短连 Factory）
+
+- **新模块 `src/persistent.rs`**：TDX 无服务端推送，"实时" = 一条长连接复用
+  + 空闲心跳 + 高频轮询（目标 3s 级 vs 短连刷新器 60s）。取舍表见
+  `docs/persistent-mode.md`（长连：交互式轮询；短连：批量回补/并行下载）
+- **复用而非另起炉灶**：连接获取走 `ConnectProvider` trait，生产实现
+  `FactoryConnectProvider` = `TdxClientFactory::connect_fresh` —— 与短连模式
+  共享同一份 10min 健康探测缓存 + 30min 服务器黑名单
+- **生命周期状态机** `Connected → Down →（episode 重连）→ Degraded`：
+  请求失败标记失连 → 有界 episode（默认 2 次指数退避重握手 500ms→8s，
+  线程间串行化，退避睡眠不占连接锁）→ 耗尽后降级为按次短连
+  （**降级不断服**，冷却 60s）→ 一次成功的短连自动晋升回长连（自愈，
+  对应"TDX 恢复自动回归主源"原则）
+- **心跳**：后台线程持 `Weak`（全部克隆 drop 即自停），仅当连接存活且空闲
+  ≥30s 时发 `get_security_count`（18B 请求/2B 应答）保活；3s 轮询本身高频
+  即天然保活，心跳只补空闲场景；心跳失败仅标记失连，重连归 `execute`
+- **`execute(closure)`**：全部 `TdxClient::fetch_*` 经由一个闭包入口复用
+  （拒绝 25 个转发桩和会绕过重连逻辑的 Deref）；同连严格串行（无 MsgID
+  多路复用，维持 injoyai 对比 §5 的取舍）
+- **`watch_quotes(symbols, interval, |quotes|) -> WatchHandle`** + 泛型
+  `watch`：专用线程高频轮询封装（回调同线程执行；Handle 显式 stop 或 drop
+  即停；客户端全部 drop 后 watcher 经 Weak 升级失败自退）
+- **新增 `TdxClient::from_stream`**（采用已握手的 TCP 流，测试替身/嵌入用）
+- **测试（零网络）**：进程内假 TDX 服务器（127.0.0.1:0，两包握手 + 18B
+  计数请求 + 可脚本化杀连接）+ `ScriptedProvider` 可编程 establish 成败 ——
+  覆盖单连接复用、失败→episode→重连、耗尽→降级→晋升自愈、冷却跳过
+  episode、全断错误路径、空闲心跳触发、watcher tick/stop/Weak 自退，9 个
+  新单测 + 2 个纯函数测（backoff 序列 / heartbeat 边界）
+- **真实冒烟 `examples/persistent_smoke.rs`**：600519/000001 3s×60s 观察跑
+  通——20 tick 精确间隔、`handshakes==1`（连接复用不变量）、0 重连 0 降级
+  （盘后口径：轮询稳定 + 复用计数；盘中另可见 3s 间价格变化）
+- **liang 侧接线（默认关）**：`[tdx] persistent_mode = true`（env
+  `LIANG_TDX_PERSISTENT_MODE`）时行情快照刷新器改用进程级长连取核心指数
+  报价；默认 false 行为逐字节不变（改动仅
+  `liang-api/src/market_data_snapshot.rs` + liang-core config）
+
+**English**: new `TdxPersistentClient` module adds the long-lived-connection
+mode (the "realtime" half of the two-mode design): connection reuse with idle
+`get_security_count` heartbeat (30s), bounded reconnect episodes with
+exponential backoff, degrade-to-factory-short-connections fallback with
+self-healing promotion, and a `watch_quotes` high-frequency poller (3s target)
+with stoppable handles. Connection acquisition delegates to the existing
+`TdxClientFactory` (shared probe cache + blacklist). Full state machine is
+covered by 9 network-free unit tests against an in-process fake TDX server;
+`examples/persistent_smoke.rs` validates live (60s × 3s on 600519/000001,
+`handshakes == 1`). liang wiring behind `[tdx] persistent_mode` (default off).
+
 ## [0.3.1] - 2026-11-03
 
 ### zhb.zip 报表族解析层（用户拍板纳入）
