@@ -1,3 +1,12 @@
+//! The blocking TDX client: one synchronous TCP connection to a TDX HQ
+//! server plus the full `fetch_*` API surface.
+//!
+//! Every `fetch_*` method follows the same shape: build the request with a
+//! [`protocol`] builder, send it, and on transport failure fall back to the
+//! retry path (blacklist + reconnect across up to 3 servers — the tdxrs
+//! SmartClient pattern). Response decoding lives in [`protocol`]; this
+//! module owns I/O and retry policy.
+
 use std::collections::HashMap;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -8,6 +17,7 @@ use tracing;
 use crate::block_file;
 use crate::minute;
 use crate::protocol;
+use crate::report_file;
 use crate::transaction;
 use crate::types::*;
 
@@ -55,6 +65,9 @@ pub struct TdxClient {
 }
 
 impl TdxClient {
+    /// Create a disconnected client (no I/O). Call [`TdxClient::connect`]
+    /// to open a session; optionally attach a probe registry first with
+    /// [`TdxClient::with_health`].
     pub fn new() -> Self {
         Self {
             stream: None,
@@ -66,7 +79,8 @@ impl TdxClient {
         }
     }
 
-    /// Enable / disable simple mode (see [`Self::simple_mode`]).
+    /// Enable / disable simple mode (skip the built-in cross-server retry:
+    /// callers that drive their own per-server retry loop should enable it).
     ///
     /// Callers that drive their own per-server retry loop should call
     /// `client.set_simple_mode(true)` immediately after
@@ -1193,6 +1207,52 @@ impl TdxClient {
         let meta = self.fetch_block_meta(filename)?;
         let raw = self.fetch_block_file(filename, meta.size)?;
         block_file::parse_block_dat(&raw, kind)
+    }
+
+    /// Download a whole report/config file by name (报表文件下载) — pytdx
+    /// `get_report_file` / injoyai `GetReportFile` parity.
+    ///
+    /// Uses the same `0x06B9` chunked-download frame as
+    /// [`Self::fetch_block_file`], but report files have no `0x02C5` meta
+    /// query for their size, so pagination runs until the server returns a
+    /// short or empty chunk (see [`report_file::download_report_file`]).
+    ///
+    /// `filename` examples: `"zhb.zip"` (sector/config bundle), `"tdxhy.cfg"`
+    /// (industry classification). See [`report_file::filenames`]. Files on
+    /// the dedicated calc report hosts (`tdxfin/gpcw*`) are NOT served here —
+    /// that wire variant is documented in [`report_file`] and unimplemented.
+    pub fn fetch_report_file(&mut self, filename: &str) -> Result<Vec<u8>> {
+        report_file::download_report_file(protocol::BLOCK_DATA_CHUNK_SIZE, |offset| {
+            let send_pkg = protocol::build_block_info_request(filename, offset);
+            let body = match self.send_and_recv(&send_pkg) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(
+                        "Report-file chunk failed at offset {} ({}), reconnecting: {}",
+                        offset,
+                        filename,
+                        e
+                    );
+                    self.send_and_recv_retry(&send_pkg)?
+                }
+            };
+            protocol::parse_block_info_response(&body)
+        })
+    }
+
+    /// Download and parse `tdxhy.cfg` — the per-stock industry classification
+    /// (行业归属): every A-share's TDX new-industry code (`T`-prefixed) and
+    /// Shenwan industry code (`X`-prefixed), one row per stock, market-wide.
+    ///
+    /// This fills the "industry/concept per-stock mapping" capability that
+    /// `block_*.dat` files cannot provide (sector membership lists carry no
+    /// industry taxonomy).
+    pub fn fetch_industry_mapping(&mut self) -> Result<Vec<crate::types::IndustryMapping>> {
+        let raw = self.fetch_report_file(report_file::filenames::TDXHY_CFG)?;
+        if raw.is_empty() {
+            return Err(anyhow!("tdxhy.cfg download returned 0 bytes"));
+        }
+        Ok(report_file::parse_tdxhy_cfg(&raw))
     }
 }
 

@@ -1,24 +1,46 @@
+//! Public data types shared across the crate: markets, k-line categories
+//! and the wire-derived records returned by the `fetch_*` API.
+//!
+//! Field-level wire notes (units, unadjusted/qfq caveats, per-endpoint
+//! quirks) live on each struct; pinyin field names follow the pytdx/rustdx
+//! convention where a type mirrors those parsers one-to-one
+//! (e.g. [`FinanceInfo`], [`XdxrEvent`]).
+
 /// Market exchange identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Market {
+    /// Shenzhen Stock Exchange (protocol market id 0).
     SZ = 0,
+    /// Shanghai Stock Exchange (protocol market id 1).
     SH = 1,
 }
 
 /// K-line category types (matching TDX protocol).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KlineType {
+    /// 5-minute bars.
     Min5 = 0,
+    /// 15-minute bars.
     Min15 = 1,
+    /// 30-minute bars.
     Min30 = 2,
+    /// 60-minute (hourly) bars.
     Hour1 = 3,
+    /// Daily bars.
     Daily = 4,
+    /// Weekly bars.
     Weekly = 5,
+    /// Monthly bars.
     Monthly = 6,
+    /// 1-minute bars, "extended" slot (pytdx cat 7).
     Min1Ex = 7,
+    /// 1-minute bars (pytdx cat 8).
     Min1 = 8,
+    /// Daily bars, alternate slot (pytdx cat 9).
     DailyAlt = 9,
+    /// Quarterly bars.
     Quarterly = 10,
+    /// Yearly bars.
     Yearly = 11,
 }
 
@@ -55,12 +77,21 @@ impl KlineType {
 /// A single K-line bar.
 #[derive(Debug, Clone)]
 pub struct KlineBar {
+    /// Bar timestamp: `"YYYY-MM-DD HH:MM"` for minute bars, `"YYYY-MM-DD"`
+    /// for daily and above (protocol stores minute bars as a date u16 +
+    /// minute-offset u16 and daily bars as a raw date word).
     pub datetime: String,
+    /// Open price (元).
     pub open: f64,
+    /// High price (元).
     pub high: f64,
+    /// Low price (元).
     pub low: f64,
+    /// Close price (元).
     pub close: f64,
+    /// Volume (shares; note TDX k-lines report 股, not 手).
     pub volume: f64,
+    /// Turnover amount (元) — f32 on the wire since the 2026-09 encoding.
     pub amount: f64,
     /// Up-count (index klines only).
     pub up_count: Option<u16>,
@@ -135,44 +166,78 @@ pub struct CallAuctionBar {
 /// Stock info from the stock list API.
 #[derive(Debug, Clone)]
 pub struct StockInfo {
+    /// 6-digit stock code.
     pub code: String,
+    /// GBK-decoded display name (e.g. "平安银行").
     pub name: String,
+    /// Volume unit (手 multiplier, typically 100 for A-shares).
     pub vol_unit: u16,
+    /// Price decimal places (2 for A-shares, 3 for funds).
     pub decimal_point: u8,
+    /// Previous close (元).
     pub pre_close: f64,
 }
 
 /// A single real-time quote.
 #[derive(Debug, Clone)]
 pub struct Quote {
+    /// Protocol market id (0 = SZ, 1 = SH).
     pub market: u8,
+    /// 6-digit stock code.
     pub code: String,
+    /// Latest price (元).
     pub price: f64,
+    /// Previous close (元).
     pub last_close: f64,
+    /// Today's open (元).
     pub open: f64,
+    /// Today's high (元).
     pub high: f64,
+    /// Today's low (元).
     pub low: f64,
+    /// Cumulative volume (股).
     pub volume: i64,
+    /// Cumulative turnover (元).
     pub amount: f64,
+    /// Level-1 bid price (元).
     pub bid1: f64,
+    /// Level-1 ask price (元).
     pub ask1: f64,
+    /// Level-1 bid volume (股).
     pub bid_vol1: i64,
+    /// Level-1 ask volume (股).
     pub ask_vol1: i64,
+    /// Level-2 bid price (元).
     pub bid2: f64,
+    /// Level-2 ask price (元).
     pub ask2: f64,
+    /// Level-2 bid volume (股).
     pub bid_vol2: i64,
+    /// Level-2 ask volume (股).
     pub ask_vol2: i64,
+    /// Level-3 bid price (元).
     pub bid3: f64,
+    /// Level-3 ask price (元).
     pub ask3: f64,
+    /// Level-3 bid volume (股).
     pub bid_vol3: i64,
+    /// Level-3 ask volume (股).
     pub ask_vol3: i64,
+    /// Level-4 bid price (元).
     pub bid4: f64,
+    /// Level-4 ask price (元).
     pub ask4: f64,
+    /// Level-4 bid volume (股).
     pub bid_vol4: i64,
+    /// Level-4 ask volume (股).
     pub ask_vol4: i64,
+    /// Level-5 bid price (元).
     pub bid5: f64,
+    /// Level-5 ask price (元).
     pub ask5: f64,
+    /// Level-5 bid volume (股).
     pub bid_vol5: i64,
+    /// Level-5 ask volume (股).
     pub ask_vol5: i64,
     /// `Some(true)` when this quote was served from the `quotes_history`
     /// fallback cache because live TDX HQ was unreachable. `None` (default)
@@ -184,61 +249,118 @@ pub struct Quote {
 /// Ex-dividend/ex-rights event.
 #[derive(Debug, Clone)]
 pub struct XdxrEvent {
+    /// Event year.
     pub year: i32,
+    /// Event month (1-12).
     pub month: i32,
+    /// Event day (1-31).
     pub day: i32,
+    /// Event category (1 = 除权除息, 2 = 送配股上市, …; the qfq pipeline
+    /// keys on category 1).
     pub category: u8,
+    /// Cash dividend per 10 shares (分红, 元/10股).
     pub fenhong: Option<f32>,
+    /// Rights-issue price (配股价, 元).
     pub peigujia: Option<f32>,
+    /// Transfer ratio (送转股, shares per 10 shares).
     pub songzhuangu: Option<f32>,
+    /// Rights-issue ratio (配股, shares per 10 shares).
     pub peigu: Option<f32>,
+    /// Lock-up release ratio (缩股).
     pub suogu: Option<f32>,
+    /// Pre-event float market cap (盘前流通, 万元? — raw wire units).
     pub panqianliutong: Option<f64>,
+    /// Post-event float market cap (盘后流通).
     pub panhouliutong: Option<f64>,
+    /// Pre-event total shares (前总股本).
     pub qianzongguben: Option<f64>,
+    /// Post-event total shares (后总股本).
     pub houzongguben: Option<f64>,
+    /// Split factor (分拆, shares per share).
     pub fenshu: Option<f32>,
+    /// Warrant exercise price (行权价, 元).
     pub xingquanjia: Option<f32>,
 }
 
 /// Financial info for a stock.
+///
+/// Field names follow the pytdx/rustdx pinyin conventions (e.g.
+/// `liutongguben` = 流通股本). Amounts are in the wire's raw units (元 for
+/// per-share values, 元 for cash flows and 股 for share counts); the
+/// protocol exposes them as raw f64 without unit conversion.
 #[derive(Debug, Clone)]
 pub struct FinanceInfo {
+    /// 6-digit stock code.
     pub code: String,
+    /// Float share count (流通股本, 股).
     pub liutongguben: f64,
+    /// Province code (registered region).
     pub province: u16,
+    /// Industry code (CSRC/TDX taxonomy).
     pub industry: u16,
+    /// Last update date (`YYYYMMDD`).
     pub updated_date: u32,
+    /// IPO date (`YYYYMMDD`).
     pub ipo_date: u32,
+    /// Total share count (总股本, 股).
     pub zongguben: f64,
+    /// State-owned shares (国家股, 股).
     pub guojiagu: f64,
+    /// Founder/legal-person shares (发起人法人股, 股).
     pub faqirenfarengu: f64,
+    /// Legal-person shares (法人股, 股).
     pub farengu: f64,
+    /// B shares (B股, 股).
     pub bgu: f64,
+    /// H shares (H股, 股).
     pub hgu: f64,
+    /// Employee shares (职工股, 股).
     pub zhigonggu: f64,
+    /// Total assets (总资产, 元).
     pub zongzichan: f64,
+    /// Current assets (流动资产, 元).
     pub liudongzichan: f64,
+    /// Fixed assets (固定资产, 元).
     pub gudingzichan: f64,
+    /// Intangible assets (无形资产, 元).
     pub wuxingzichan: f64,
+    /// Number of shareholders (股东人数).
     pub gudongrenshu: f64,
+    /// Current liabilities (流动负债, 元).
     pub liudongfuzhai: f64,
+    /// Long-term liabilities (长期负债, 元).
     pub changqifuzhai: f64,
+    /// Capital reserve (资本公积金, 元).
     pub zibengongjijin: f64,
+    /// Net assets (净资产, 元).
     pub jingzichan: f64,
+    /// Main revenue (主营收入, 元).
     pub zhuyingshouru: f64,
+    /// Main profit (主营利润, 元).
     pub zhuyinglirun: f64,
+    /// Accounts receivable (应收账款, 元).
     pub yingshouzhangkuan: f64,
+    /// Operating profit (营业利润, 元).
     pub yingyelirun: f64,
+    /// Investment income (投资收益, 元).
     pub touzishouyu: f64,
+    /// Operating cash flow (经营现金流, 元).
     pub jingyingxianjinliu: f64,
+    /// Total cash flow (总现金流, 元).
     pub zongxianjinliu: f64,
+    /// Inventory (存货, 元).
     pub cunhuo: f64,
+    /// Total profit (利润总额, 元).
     pub lirunzonghe: f64,
+    /// After-tax profit (税后利润, 元).
     pub shuihoulirun: f64,
+    /// Net profit (净利润, 元).
     pub jinglirun: f64,
+    /// Undistributed profit (未分配利润, 元).
     pub weifenpeilirun: f64,
+    /// Net assets per share (每股净资产, 元).
     pub meigujingzichan: f64,
+    /// Reserved field 2 (保留; servers observed to send 0).
     pub baoliu2: f64,
 }
 
@@ -251,9 +373,13 @@ pub struct FinanceInfo {
 /// - `Style`: 风格板块 (ST / 绩优股 / 低价股 …) — sourced from `block_fg.dat`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SectorKind {
+    /// Theme / concept sectors (概念板块) — `block_gn.dat`.
     Concept,
+    /// Industry sectors (行业板块) — `block.dat`.
     Industry,
+    /// Region sectors (地域板块) — `block.dat`.
     Region,
+    /// Style sectors (风格板块: ST / 绩优 / 低价 …) — `block_fg.dat`.
     Style,
 }
 
@@ -305,6 +431,24 @@ pub struct CompanyInfoCategory {
     pub start: u32,
     /// Content length in bytes.
     pub length: u32,
+}
+
+/// One row of `tdxhy.cfg` — a stock's industry classification (行业归属).
+///
+/// Parsed from the report-file download of `tdxhy.cfg` (see
+/// [`crate::report_file`]); wire format cross-checked against injoyai/tdx
+/// (MIT) `protocol/model_block.go ParseTdxHy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndustryMapping {
+    /// Exchange the code trades on.
+    pub market: Market,
+    /// 6-digit stock code.
+    pub code: String,
+    /// TDX new-industry code (`T`-prefixed, e.g. `T0130`).
+    pub tdx_hy: String,
+    /// Shenwan (申万) industry code (`X`-prefixed, e.g. `X0120`); may carry a
+    /// Chinese name on some rows.
+    pub sw_hy: String,
 }
 
 /// Parse a symbol string into (clean_code, optional_market) pair.
