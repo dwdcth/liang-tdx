@@ -124,6 +124,6 @@
 - MIT OR Apache-2.0 双许可、README（协议变更年表 / 深度表 / 快速开始）、
   CHANGELOG、rust-toolchain.toml（1.99.1）
 
-[0.3.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.3.0
-[0.2.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.2.0
-[0.1.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.1.0
+[0.3.0]: https://github.com/dwdcth/liang-tdx/releases/tag/v0.3.0
+[0.2.0]: https://github.com/dwdcth/liang-tdx/releases/tag/v0.2.0
+[0.1.0]: https://github.com/dwdcth/liang-tdx/releases/tag/v0.1.0

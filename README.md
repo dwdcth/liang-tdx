@@ -10,7 +10,7 @@
 > single-packet handshake still works, see `docs/injoyai-comparison.md`;
 > the "only" claim is scoped to the Rust ecosystem.)
 
-[![CI](https://github.com/banshan/liang-tdx/actions/workflows/ci.yml/badge.svg)](https://github.com/banshan/liang-tdx/actions/workflows/ci.yml)
+[![CI](https://github.com/dwdcth/liang-tdx/actions/workflows/ci.yml/badge.svg)](https://github.com/dwdcth/liang-tdx/actions/workflows/ci.yml)
 
 ## Why this exists (protocol timeline)
 
@@ -59,7 +59,7 @@ Units: k-line vol = shares, amount = 元 (f32, ~256-元 quantization on large va
 ```toml
 [dependencies]
 liang-tdx = "0.3"   # until published, use the git dependency:
-                    # liang-tdx = { git = "https://github.com/banshan/liang-tdx" }
+                    # liang-tdx = { git = "https://github.com/dwdcth/liang-tdx" }
 ```
 
 ```rust

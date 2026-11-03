@@ -6,7 +6,7 @@ rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
 description = "Rust client for the TDX (通达信) HQ market-data protocol — the only open implementation supporting the post-2026-09-10 server handshake"
 readme = "README.md"
-repository = "https://github.com/banshan/liang-tdx"
+repository = "https://github.com/dwdcth/liang-tdx"
 keywords = ["tdx", "tongdaxin", "a-share", "stock", "market-data"]
 categories = ["api-bindings", "parser-implementations"]
 
