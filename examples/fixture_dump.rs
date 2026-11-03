@@ -86,4 +86,29 @@ fn main() {
         liang_tdx::transaction::build_history_transaction_request(1, "600000", 0, 6, 20261030);
     println!("TX_HIST_SH_600000(6):");
     println!("{}", fetch_body_hex(host, &req_htx));
+
+    // ---- Phase 1 fixture expansion (G4): kline / quotes / xdxr / finance ----
+    // 日线 600519 SH x6（f32 量额编码在位）
+    let req_k = liang_tdx::protocol::build_kline_request(1, "600519", 4, 0, 6);
+    println!("KLINE_DAILY_SH_600519(6):");
+    println!("{}", fetch_body_hex(host, &req_k));
+    // 批量五档 600519 SH + 000001 SZ
+    let req_q = liang_tdx::protocol::build_quotes_request(&[(1, "600519"), (0, "000001")]);
+    println!("QUOTES_SH600519_SZ000001:");
+    println!("{}", fetch_body_hex(host, &req_q));
+    // xdxr 600519 SH（除权除息事件表）
+    let req_x = liang_tdx::protocol::build_xdxr_request(1, "600519");
+    println!("XDXR_SH_600519:");
+    println!("{}", fetch_body_hex(host, &req_x));
+    // finance 600519 SH（30 字段快照）
+    let req_f = liang_tdx::protocol::build_finance_request(1, "600519");
+    println!("FINANCE_SH_600519:");
+    println!("{}", fetch_body_hex(host, &req_f));
+    // report-file 首块：zhb.zip / tdxhy.cfg @offset 0（0x06B9 帧复用）
+    let req_r1 = liang_tdx::protocol::build_block_info_request("zhb.zip", 0);
+    println!("REPORT_CHUNK_zhb.zip@0:");
+    println!("{}", fetch_body_hex(host, &req_r1));
+    let req_r2 = liang_tdx::protocol::build_block_info_request("tdxhy.cfg", 0);
+    println!("REPORT_CHUNK_tdxhy.cfg@0:");
+    println!("{}", fetch_body_hex(host, &req_r2));
 }
