@@ -3,6 +3,43 @@
 本仓库自 liang 主仓库（`liang-server/crates/liang-tdx`）抽仓而来。以下版本
 历史把主仓库中 liang-tdx 相关提交按主题归并（原 commit 哈希保留可溯）。
 
+## [0.2.0] - 2026-11-03
+
+### 新增：逐笔成交 / 集合竞价 / 证券总数 / F10 客户端入口
+
+- **逐笔成交**（`transaction` 模块 + `fetch_transaction_data` / `_all` /
+  `fetch_history_transaction_data` / `_day`）：当日 `0x0FC5`（5 varints/笔，含
+  成交单数）与历史 `0x0FB5`（4 varints/笔）；协议移植自 rustdx v1.7.0（MIT），
+  与 pytdx、injoyai/tdx 三方交叉校验；分页从最新向过去数（injoyai 语义），
+  全天拼接返回时序升序；价格按证券系数（股票 0.01 / 基金 0.001 元）重建；
+  防御性空解析 + 2 个 2026-11-03 实抓 hex 回归 fixture
+- **集合竞价**（`fetch_call_auction`，`0x056A`）：移植自 injoyai/tdx（MIT），
+  开盘 09:15–09:25 + 沪市收盘竞价逐快照 虚拟成交价/匹配量/未匹配排队方向；
+  含其 2026-08-06 的 4 字节有符号未匹配量修复（>32767 手方向翻转），回归
+  用例即其实盘场景（*ST大立 002214 涨停一字 109912 手买盘排队）
+- **证券总数**（`fetch_security_count`，`0x044E`）：全市场列表翻页的规范
+  终止条件（pytdx 同款请求布局）
+- **F10 客户端入口**（`fetch_company_info_category` / `_content` / `_info`，
+  `0x02CF`/`0x02D0`）：并**修正既有协议原语的两处请求布局错误**（原语此前
+  未线上验证过）——目录请求补 market u16+u32 尾（去掉臆造的 category 字节）、
+  内容请求补 market/code 并将 start/length 升为 u32；内容响应解析改为 pytdx
+  的 12B 头 + u16 长度布局
+- 新增 examples：`new_features_smoke`（五组命令实盘冒烟）、`handshake_probe`
+  （握手族对照探针）、`fixture_dump`（实盘响应 hex 采集）
+
+### 调研与文档：injoyai/tdx 对比与吸收
+
+- 新增 `docs/injoyai-comparison.md`：MIT 许可核查、握手实测（**单一 0x000D
+  连接包在 2026-09 后仍可供数**——打废连接的是旧 tdxpy 握手的后续两包，
+  K 线版本标识实为 MsgID 字段且服务器不校验）、27 命令面逐项吸收评估、
+  设计借鉴清单、实盘冒烟与 fixture 附录
+- README 勘误与卖点更新：服务器数 82→81（protocol.rs 实数）；"唯一支持"
+  限定为 Rust 生态（injoyai/tdx 活跃且实测可用）；午休戳修正注明 injoyai
+  2025-05 有条件先行版本；特性清单/深度表/模块表补逐笔与竞价；致谢补
+  injoyai/tdx
+- 测试：70→87 lib tests（+15 protocol/transaction 新测试，含 2 实抓 fixture
+  与 injoyai 方向翻转回归）；clippy/fmt 零告警
+
 ## [0.1.0] - 2026-11-03
 
 首个独立版本：与 liang 主仓库 `crates/liang-tdx`（commit `ad88fcc`）代码等价，
@@ -47,4 +84,5 @@
 - MIT OR Apache-2.0 双许可、README（协议变更年表 / 深度表 / 快速开始）、
   CHANGELOG、rust-toolchain.toml（1.99.1）
 
+[0.2.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.2.0
 [0.1.0]: https://github.com/banshan/liang-tdx/releases/tag/v0.1.0
