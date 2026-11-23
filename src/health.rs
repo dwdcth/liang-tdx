@@ -15,12 +15,11 @@
 //! The order is recomputed every hour by a background task spawned from
 //! `main.rs` so the registry self-heals when a server recovers or drops.
 
-use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::protocol::{HQ_SERVERS, RSP_HEADER_LEN, SETUP_CMD1};
+use crate::protocol::{HQ_SERVERS, send_setup};
 
 /// Per-server TCP + SETUP_CMD1 handshake timeout.
 ///
@@ -132,9 +131,11 @@ impl TdxServerHealth {
 
 /// Probe one TDX server end-to-end.
 ///
-/// Steps: DNS parse → TCP `connect_timeout` → write `SETUP_CMD1` → read
-/// the 16-byte response header. Any step failing returns `None`; the
-/// caller treats `None` as `FAILED_RTT` so it sorts after every OK server.
+/// Steps: DNS/Socket parse → TCP `connect_timeout` → full 2-packet
+/// 2026-09 handshake (`SETUP_CMD1` + `SETUP_CMD2`). Any step failing
+/// returns `None`; the caller treats `None` as `FAILED_RTT` so it sorts
+/// after every OK server and excludes half-dead nodes that stall on
+/// `SETUP_CMD2`.
 fn probe_one(host: &str, port: u16) -> Option<Duration> {
     let t0 = Instant::now();
     let addr: SocketAddr = format!("{}:{}", host, port).parse().ok()?;
@@ -142,10 +143,25 @@ fn probe_one(host: &str, port: u16) -> Option<Duration> {
     stream.set_read_timeout(Some(PROBE_TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(PROBE_TIMEOUT)).ok()?;
     stream.set_nodelay(true).ok()?;
-    stream.write_all(SETUP_CMD1).ok()?;
-    let mut hdr = [0u8; RSP_HEADER_LEN];
-    stream.read_exact(&mut hdr).ok()?;
+    send_setup(&mut stream).ok()?;
     Some(t0.elapsed())
+}
+
+/// Server iteration order when no probe has completed yet: prioritizes the
+/// 2026 cloud masters (`38..len`) ahead of legacy nodes (`0..38`), because
+/// several leading legacy hosts time out on modern networks.
+pub fn preferred_fallback_order(start_offset: usize) -> Vec<usize> {
+    let n = HQ_SERVERS.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    const CLOUD_START: usize = 38;
+    if n > CLOUD_START && start_offset == 0 {
+        (CLOUD_START..n).chain(0..CLOUD_START).collect()
+    } else {
+        let start = start_offset % n;
+        (0..n).map(|o| (start + o) % n).collect()
+    }
 }
 
 /// Shared, lock-protected `Option<TdxServerHealth>`.

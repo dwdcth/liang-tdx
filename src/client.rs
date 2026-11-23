@@ -216,19 +216,9 @@ impl TdxClient {
                     .as_ref()
                     .map(|reg| reg.sorted_indices.clone())
                     .unwrap_or_default(),
-                _ => {
-                    let start = self.server_index % servers.len();
-                    (0..servers.len())
-                        .map(|o| (start + o) % servers.len())
-                        .collect()
-                }
+                _ => crate::health::preferred_fallback_order(self.server_index),
             },
-            None => {
-                let start = self.server_index % servers.len();
-                (0..servers.len())
-                    .map(|o| (start + o) % servers.len())
-                    .collect()
-            }
+            None => crate::health::preferred_fallback_order(self.server_index),
         };
 
         // Walk the order list, skipping blacklisted servers (R3). We still
@@ -441,33 +431,17 @@ impl TdxClient {
 
         let bars = protocol::parse_kline_response(&body, category as u8, false)?;
 
-        // R2: TDX sometimes returns an empty response (no error) when the
-        // server is degraded. Treat that as suspicious and try a different
-        // server before propagating the empty result. Skip the retry for
-        // the genuinely-empty case (offset beyond the last bar) — we can't
-        // tell the difference, but the cost of one extra round-trip on the
-        // first page miss is small compared to the cascade of bad data we'd
-        // otherwise cache.
-        if bars.is_empty() {
-            tracing::warn!(
-                "TDX returned empty bars for {} (cat={:?}, start={}, count={}), retrying on different server",
-                code,
-                category,
-                start,
-                count
-            );
-            match self.send_and_recv_retry(&send_pkg) {
-                Ok(retry_body) => {
-                    let retry_bars =
-                        protocol::parse_kline_response(&retry_body, category as u8, false)?;
-                    if !retry_bars.is_empty() {
-                        return Ok(retry_bars);
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!("Empty-bars retry also failed for {}: {}", code, e);
-                }
-            }
+        // If paginating backward (`start > 0`), an empty page simply marks
+        // IPO history boundary — never retry or blacklist a healthy host.
+        // For `start == 0`, probe one alternate server in simple mode without
+        // pre-blacklisting the current server; only blacklist if the alternate
+        // server proves the current one returned a degraded empty body.
+        if bars.is_empty()
+            && start == 0
+            && !self.simple_mode
+            && let Some(retry_bars) = self.probe_empty_kline_alternate(&send_pkg, category as u8, false)
+        {
+            return Ok(retry_bars);
         }
 
         Ok(bars)
@@ -496,28 +470,61 @@ impl TdxClient {
 
         let bars = protocol::parse_kline_response(&body, category as u8, true)?;
 
-        // R2: same empty-response retry as fetch_bars.
-        if bars.is_empty() {
-            tracing::warn!(
-                "TDX returned empty index bars for {} (cat={:?}), retrying on different server",
-                code,
-                category
-            );
-            match self.send_and_recv_retry(&send_pkg) {
-                Ok(retry_body) => {
-                    let retry_bars =
-                        protocol::parse_kline_response(&retry_body, category as u8, true)?;
-                    if !retry_bars.is_empty() {
-                        return Ok(retry_bars);
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!("Empty index-bars retry also failed for {}: {}", code, e);
-                }
-            }
+        if bars.is_empty()
+            && start == 0
+            && !self.simple_mode
+            && let Some(retry_bars) = self.probe_empty_kline_alternate(&send_pkg, category as u8, true)
+        {
+            return Ok(retry_bars);
         }
 
         Ok(bars)
+    }
+
+    /// Probe one alternate server when `start == 0` returned empty bars.
+    /// Does NOT blacklist the current host up front; only blacklists & swaps
+    /// if the alternate host returns non-empty data.
+    fn probe_empty_kline_alternate(
+        &mut self,
+        send_pkg: &[u8],
+        category: u8,
+        is_index: bool,
+    ) -> Option<Vec<KlineBar>> {
+        let cur_idx = self.server_index;
+        let order: Vec<usize> = match &self.health {
+            Some(h) => h
+                .read()
+                .ok()
+                .and_then(|g| g.as_ref().map(|r| r.sorted_indices.clone()))
+                .unwrap_or_else(|| crate::health::preferred_fallback_order(cur_idx + 1)),
+            None => crate::health::preferred_fallback_order(cur_idx + 1),
+        };
+        let alt_idx = order
+            .into_iter()
+            .find(|&idx| idx != cur_idx && !self.is_blacklisted(idx))?;
+
+        let mut alt = TdxClient::new();
+        alt.set_simple_mode(true);
+        if alt.connect_to_index(alt_idx).is_err() {
+            return None;
+        }
+        let body = alt.send_and_recv(send_pkg).ok()?;
+        let retry_bars = protocol::parse_kline_response(&body, category, is_index).ok()?;
+        if retry_bars.is_empty() {
+            return None;
+        }
+
+        tracing::warn!(
+            "Current TDX server #{} returned empty bars while #{} had {} bars — switching",
+            cur_idx,
+            alt_idx,
+            retry_bars.len()
+        );
+        self.blacklist_server(cur_idx);
+        self.stream = alt.stream.take();
+        self.server_index = alt.server_index;
+        self.connected = alt.connected;
+        Some(retry_bars)
     }
 
     /// Fetch stock list for a given market.
@@ -1116,6 +1123,12 @@ impl TdxClient {
     /// burning through the blacklist inside a single `fetch_block`.
     fn send_and_recv_retry(&mut self, send_pkg: &[u8]) -> Result<Vec<u8>> {
         if self.simple_mode {
+            // If a stream was already pinned (via `connect_to_index` or `from_stream`)
+            // and the preceding `send_and_recv` just failed on it, propagate immediately
+            // rather than calling `ensure_connected()` -> `connect()` to another host.
+            if self.stream.is_some() {
+                return Err(anyhow!("pinned simple-mode TDX transport failed"));
+            }
             return self.send_and_recv(send_pkg);
         }
 

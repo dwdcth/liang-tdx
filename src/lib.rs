@@ -62,6 +62,7 @@ pub mod factory;
 pub mod health;
 pub mod minute;
 pub mod persistent;
+pub mod pool;
 pub mod protocol;
 pub mod report_file;
 pub mod reports;
@@ -74,6 +75,7 @@ pub use persistent::{
     ConnectProvider, FactoryConnectProvider, PersistentConfig, PersistentStats,
     TdxPersistentClient, WatchHandle,
 };
+pub use pool::{PooledTdxClient, TdxClientPool};
 pub use types::{
     BlockFileMeta, CallAuctionBar, CompanyInfoCategory, FinanceInfo, IndustryMapping, KlineBar,
     KlineType, Market, MinuteBar, Quote, SectorEntry, SectorKind, StockInfo, TransactionBar,
