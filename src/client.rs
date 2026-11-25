@@ -184,13 +184,35 @@ impl TdxClient {
     ///    from `server_index`. Used during the early-startup window before
     ///    the first probe completes.
     ///
-    /// Caps at `max_attempts = 5` regardless of source: a healthy probe
-    /// typically sorts 30+ reachable servers at the head so 5 is plenty,
-    /// and the fallback path still benefits (5 > the 3-attempt cap from
-    /// commit 2462acf that excluded the reachable tail of HQ_SERVERS).
+    /// Caps at `max_attempts = 5` **real** attempts regardless of source
+    /// and failure type (2026-11-25: handshake failures count toward the
+    /// cap too — see [`Self::connect_over`]): a healthy probe typically
+    /// sorts 30+ reachable servers at the head so 5 is plenty, and the
+    /// fallback path still benefits (5 > the 3-attempt cap from commit
+    /// 2462acf that excluded the reachable tail of HQ_SERVERS).
     pub fn connect(&mut self) -> Result<()> {
-        let servers = protocol::HQ_SERVERS;
-        // Cap at 5 attempts: a healthy probe puts the best server first
+        self.connect_over(protocol::HQ_SERVERS)
+    }
+
+    /// [`Self::connect`] over an explicit server table.
+    ///
+    /// Production callers go through [`Self::connect`] with the global
+    /// [`crate::protocol::HQ_SERVERS`]; the table parameter exists so tests
+    /// can point `connect` at a synthetic loopback table and exercise the
+    /// real TCP + SETUP failure paths offline (the const cannot be swapped).
+    ///
+    /// Attempt accounting (2026-11-25 fix): **both** failure shapes — TCP
+    /// connect failure and SETUP-handshake failure — increment `tried`.
+    /// Handshake failures previously slipped past the cap (`continue`
+    /// without incrementing), so one `connect()` over a pool that accepts
+    /// TCP but fails SETUP walked *every* server: banning all 81 in a
+    /// single call, reporting the contradictory
+    /// `tried 0 of 81 servers, 81 blacklisted` (production log
+    /// 2026-11-25), and hanging up to ~13.5 min in the slow read-timeout
+    /// variant. With both shapes counted, `max_attempts` is a true ceiling
+    /// on per-call work.
+    fn connect_over(&mut self, servers: &[(&str, &str, u16)]) -> Result<()> {
+        // Cap at 5 real attempts: a healthy probe puts the best server first
         // so the first try usually succeeds; 5 covers the degenerate
         // case where the top-N were momentarily throttled.
         let max_attempts = servers.len().min(5);
@@ -209,16 +231,24 @@ impl TdxClient {
 
         // Resolve the iteration order. Health-sorted takes priority;
         // missing probe / poisoned lock / no Arc all fall through to the
-        // sequential-from-server_index path.
+        // sequential-from-server_index path. Indices past the table end
+        // are filtered out — a no-op against the real (probe-length ==
+        // table-length) pool, and it keeps synthetic test tables safe.
         let order: Vec<usize> = match &self.health {
             Some(h) => match h.read() {
                 Ok(guard) if guard.is_some() => guard
                     .as_ref()
-                    .map(|reg| reg.sorted_indices.clone())
+                    .map(|reg| {
+                        reg.sorted_indices
+                            .iter()
+                            .copied()
+                            .filter(|&idx| idx < servers.len())
+                            .collect()
+                    })
                     .unwrap_or_default(),
-                _ => crate::health::preferred_fallback_order(self.server_index),
+                _ => crate::health::preferred_fallback_order_in(servers.len(), self.server_index),
             },
-            None => crate::health::preferred_fallback_order(self.server_index),
+            None => crate::health::preferred_fallback_order_in(servers.len(), self.server_index),
         };
 
         // Walk the order list, skipping blacklisted servers (R3). We still
@@ -256,6 +286,10 @@ impl TdxClient {
                         if !self.simple_mode {
                             self.blacklist_server(idx);
                         }
+                        // 2026-11-25: count toward the attempt cap (same as
+                        // the TCP-failure branch below) — without this the
+                        // cap never engages on handshake-only failures.
+                        tried += 1;
                         continue;
                     }
 
@@ -439,7 +473,8 @@ impl TdxClient {
         if bars.is_empty()
             && start == 0
             && !self.simple_mode
-            && let Some(retry_bars) = self.probe_empty_kline_alternate(&send_pkg, category as u8, false)
+            && let Some(retry_bars) =
+                self.probe_empty_kline_alternate(&send_pkg, category as u8, false)
         {
             return Ok(retry_bars);
         }
@@ -473,7 +508,8 @@ impl TdxClient {
         if bars.is_empty()
             && start == 0
             && !self.simple_mode
-            && let Some(retry_bars) = self.probe_empty_kline_alternate(&send_pkg, category as u8, true)
+            && let Some(retry_bars) =
+                self.probe_empty_kline_alternate(&send_pkg, category as u8, true)
         {
             return Ok(retry_bars);
         }
@@ -1534,5 +1570,135 @@ mod tests {
             0,
             "simple mode must not populate the blacklist from send_and_recv"
         );
+    }
+
+    /// Loopback listener that accepts every connection and closes it
+    /// immediately, so the client's TCP connect succeeds but its SETUP
+    /// handshake read fails — the exact production failure shape behind
+    /// `tried 0 of 81 servers, 81 blacklisted` ("Connection closed while
+    /// reading 16 bytes"). Returns the port and a counter of accepted
+    /// connections (the acceptor thread is intentionally leaked: it parks
+    /// on `accept` until process exit, which is harmless for tests).
+    fn accept_and_drop_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = accepted.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(s) => {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(s); // close immediately → handshake read hits EOF
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (port, accepted)
+    }
+
+    /// Wait (bounded) until `accepted` reaches `want`; guards against
+    /// cross-thread counter visibility lag without ever hanging.
+    fn wait_for_accepts(accepted: &std::sync::atomic::AtomicUsize, want: usize) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while accepted.load(std::sync::atomic::Ordering::SeqCst) < want && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 2026-11-25 fix: SETUP-handshake failures must count toward the
+    /// `max_attempts` cap exactly like TCP-connect failures.
+    ///
+    /// Pre-fix shape: the handshake branch `continue`d without
+    /// incrementing `tried`, so one `connect()` over a table of TCP-alive /
+    /// SETUP-dead servers walked **all** of them — banning every server in
+    /// a single call and reporting the contradictory
+    /// `tried 0 of N servers, N blacklisted`. Post-fix: exactly
+    /// `max_attempts` (5) real attempts, 5 bans, servers past the cap
+    /// untouched, and the error message reflects the true attempt count.
+    #[test]
+    fn test_handshake_failure_counts_toward_attempt_cap() {
+        let (port, accepted) = accept_and_drop_listener();
+        // 8-entry synthetic table: max_attempts = min(8, 5) = 5.
+        let servers: Vec<(&str, &str, u16)> =
+            (0..8).map(|_| ("dead-setup", "127.0.0.1", port)).collect();
+
+        let mut client = TdxClient::new();
+        let err = client
+            .connect_over(&servers)
+            .expect_err("all handshakes must fail");
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tried 5 of 8 servers, 5 blacklisted"),
+            "error must report real attempt count, got: {msg}"
+        );
+        assert_eq!(
+            client.blacklist_len(),
+            5,
+            "exactly the attempted servers must be banned"
+        );
+        assert!(
+            !client.is_blacklisted(5) && !client.is_blacklisted(6) && !client.is_blacklisted(7),
+            "loop must stop at the cap — servers past #4 must stay unbanned"
+        );
+
+        // A 6th TCP connection must never happen: exactly 5 accepts.
+        wait_for_accepts(&accepted, 5);
+        assert_eq!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            5,
+            "connect must make exactly 5 handshake attempts"
+        );
+    }
+
+    /// TCP-connect failures keep counting toward the cap (pre-existing
+    /// behavior) and the unified `connect_over` path reports the same
+    /// true-attempt error message for them — pins the contract for both
+    /// failure shapes on the refactored entry point.
+    #[test]
+    fn test_tcp_connect_failure_still_counts_tried() {
+        // Port 1 on loopback has no listener → every TCP connect is
+        // refused instantly (no 2s timeout cost).
+        let servers: Vec<(&str, &str, u16)> =
+            (0..8).map(|_| ("no-listener", "127.0.0.1", 1)).collect();
+
+        let mut client = TdxClient::new();
+        let err = client
+            .connect_over(&servers)
+            .expect_err("all connects must fail");
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tried 5 of 8 servers, 5 blacklisted"),
+            "TCP failures must keep the cap, got: {msg}"
+        );
+        assert_eq!(client.blacklist_len(), 5);
+    }
+
+    /// `preferred_fallback_order_in` must stay length-aware: a synthetic
+    /// table smaller than [`crate::protocol::HQ_SERVERS`] gets in-bounds
+    /// indices, while the global variant (n = 81) still prefers the cloud
+    /// masters block (38..).
+    #[test]
+    fn test_preferred_fallback_order_in_is_length_aware() {
+        let small = crate::health::preferred_fallback_order_in(3, 0);
+        assert_eq!(small, vec![0, 1, 2], "n<=38 rotates from start_offset");
+        let rotated = crate::health::preferred_fallback_order_in(3, 1);
+        assert_eq!(rotated, vec![1, 2, 0]);
+        let global = crate::health::preferred_fallback_order_in(81, 0);
+        assert_eq!(global.first(), Some(&38), "cloud masters first at n=81");
+        assert_eq!(
+            global,
+            crate::health::preferred_fallback_order(0),
+            "global variant delegates unchanged"
+        );
+        assert!(crate::health::preferred_fallback_order_in(0, 0).is_empty());
     }
 }

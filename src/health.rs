@@ -151,7 +151,14 @@ fn probe_one(host: &str, port: u16) -> Option<Duration> {
 /// 2026 cloud masters (`38..len`) ahead of legacy nodes (`0..38`), because
 /// several leading legacy hosts time out on modern networks.
 pub fn preferred_fallback_order(start_offset: usize) -> Vec<usize> {
-    let n = HQ_SERVERS.len();
+    preferred_fallback_order_in(HQ_SERVERS.len(), start_offset)
+}
+
+/// Length-aware variant of [`preferred_fallback_order`] for callers that
+/// iterate a server table other than the global [`HQ_SERVERS`] —
+/// [`crate::client::TdxClient::connect_over`] passes the table it was given
+/// so synthetic (test) tables stay in bounds.
+pub fn preferred_fallback_order_in(n: usize, start_offset: usize) -> Vec<usize> {
     if n == 0 {
         return Vec::new();
     }
