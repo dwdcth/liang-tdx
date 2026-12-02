@@ -42,3 +42,7 @@ duckdb = ["dep:duckdb", "dep:serde_json"]
 [[example]]
 name = "tdx_backfill"
 required-features = ["duckdb"]
+
+[[example]]
+name = "research_daily_8y"
+required-features = ["duckdb"]
