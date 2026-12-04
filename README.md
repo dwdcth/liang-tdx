@@ -125,15 +125,16 @@ cargo run --example fixture_dump        # capture live response hex for fixtures
 it sits behind a feature so the library stays **zero-C-dependency** by default:
 
 ```bash
-# Prereq: prebuilt libduckdb (or switch to the bundled feature)
-export DUCKDB_LIB_DIR=/path/to/duckdb        # with libduckdb_static.a or libduckdb.so
+# Prereq: prebuilt libduckdb shared library (or switch to the bundled feature)
+export DUCKDB_LIB_DIR=/path/to/duckdb        # with libduckdb.so
 export DUCKDB_INCLUDE_DIR=/path/to/duckdb    # with duckdb.h
 
 cargo run --features duckdb --example tdx_backfill -- --help
 ```
 
-Static-linking libduckdb on Linux also needs `-C link-arg=-lstdc++` (see the
-liang repo's `build-optimization` doc).
+DuckDB is linked dynamically (static channel retired in the liang repo,
+2026-12-04); `libduckdb.so` must be resolvable at runtime (rpath or
+`LD_LIBRARY_PATH`).
 
 ## Module layout
 
