@@ -156,7 +156,7 @@ pub fn preferred_fallback_order(start_offset: usize) -> Vec<usize> {
 
 /// Length-aware variant of [`preferred_fallback_order`] for callers that
 /// iterate a server table other than the global [`HQ_SERVERS`] —
-/// [`crate::client::TdxClient::connect_over`] passes the table it was given
+/// `TdxClient::connect_over` passes the table it was given
 /// so synthetic (test) tables stay in bounds.
 pub fn preferred_fallback_order_in(n: usize, start_offset: usize) -> Vec<usize> {
     if n == 0 {
