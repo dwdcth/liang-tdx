@@ -114,8 +114,8 @@ fn now_str() -> String {
 
 /// 800 清单文件：每行一个 6 位码（# 注释 / 空行跳过）。
 fn load_symbols(path: &str) -> Result<Vec<String>> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("read symbols file {path}"))?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("read symbols file {path}"))?;
     let mut out = Vec::new();
     for line in text.lines() {
         let l = line.split('#').next().unwrap_or("").trim();
@@ -128,8 +128,8 @@ fn load_symbols(path: &str) -> Result<Vec<String>> {
 }
 
 fn open_db(path: &str) -> Result<duckdb::Connection> {
-    let conn = duckdb::Connection::open(path)
-        .with_context(|| format!("open research db {path}"))?;
+    let conn =
+        duckdb::Connection::open(path).with_context(|| format!("open research db {path}"))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS bars (\
             symbol VARCHAR NOT NULL, frequency VARCHAR NOT NULL, datetime VARCHAR NOT NULL,\
@@ -153,7 +153,12 @@ fn open_db(path: &str) -> Result<duckdb::Connection> {
 
 /// 幂等 upsert bars（镜像 liang-api `upsert_bars`：事务 + 预处理语句 +
 /// 批内 dt 去重保末次）。
-fn upsert_bars(conn: &mut duckdb::Connection, key: &str, freq: &str, bars: &[QfqBar]) -> Result<usize> {
+fn upsert_bars(
+    conn: &mut duckdb::Connection,
+    key: &str,
+    freq: &str,
+    bars: &[QfqBar],
+) -> Result<usize> {
     if bars.is_empty() {
         return Ok(0);
     }
@@ -171,14 +176,7 @@ fn upsert_bars(conn: &mut duckdb::Connection, key: &str, freq: &str, bars: &[Qfq
         )?;
         for b in uniq.values() {
             n += stmt.execute(duckdb::params![
-                key,
-                freq,
-                b.dt,
-                b.open,
-                b.high,
-                b.low,
-                b.close,
-                b.volume
+                key, freq, b.dt, b.open, b.high, b.low, b.close, b.volume
             ])?;
         }
     }
@@ -198,7 +196,11 @@ fn fetch_deep_daily(
     code: &str,
     start: &str,
     end: &str,
-) -> Result<(Vec<QfqBar>, Vec<liang_tdx::backfill::FactorEvent>, Vec<String>)> {
+) -> Result<(
+    Vec<QfqBar>,
+    Vec<liang_tdx::backfill::FactorEvent>,
+    Vec<String>,
+)> {
     let market = detect_market(code);
     let mut warnings: Vec<String> = Vec::new();
 
@@ -442,7 +444,8 @@ fn cmd_fetch(args: &[String]) -> Result<()> {
                 failed += 1;
                 consec += 1;
                 eprintln!("{code}: FAILED ({e:#}) — 标记 failed，重跑本命令可断点重试");
-                let _ = upsert_fetch_log(&conn, code, "failed", 0, None, None, 0, &[format!("{e:#}")]);
+                let _ =
+                    upsert_fetch_log(&conn, code, "failed", 0, None, None, 0, &[format!("{e:#}")]);
                 if consec >= ABORT_AFTER_CONSEC_FAILS {
                     return Err(anyhow!(
                         "连续 {consec} 只失败 — TDX 系统性故障，熔断退出（已拉数据保留）"
@@ -466,7 +469,16 @@ fn cmd_fetch(args: &[String]) -> Result<()> {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("{key}: FAILED ({e:#})");
-                    let _ = upsert_fetch_log(&conn, key, "failed", 0, None, None, 0, &[format!("{e:#}")]);
+                    let _ = upsert_fetch_log(
+                        &conn,
+                        key,
+                        "failed",
+                        0,
+                        None,
+                        None,
+                        0,
+                        &[format!("{e:#}")],
+                    );
                     continue;
                 }
             };
@@ -629,7 +641,9 @@ fn cmd_coverage(args: &[String]) -> Result<()> {
         let sym_first = rows.first().map(|r| r.first.as_str()).unwrap_or("");
         let sym_last = rows.last().map(|r| r.last.as_str()).unwrap_or("");
         for r in rows {
-            let Some(days) = cal_years.get(&r.year) else { continue };
+            let Some(days) = cal_years.get(&r.year) else {
+                continue;
+            };
             let exp = days
                 .iter()
                 .filter(|&&d| d >= sym_first && d <= sym_last)
@@ -690,7 +704,10 @@ fn cmd_coverage(args: &[String]) -> Result<()> {
         ));
     }
     if worst.len() > 50 {
-        md.push_str(&format!("\n（共 {} 条，仅列前 50；全量见库内查询）\n", worst.len()));
+        md.push_str(&format!(
+            "\n（共 {} 条，仅列前 50；全量见库内查询）\n",
+            worst.len()
+        ));
     }
 
     if out_path.is_empty() {
@@ -721,9 +738,15 @@ fn cmd_verify(args: &[String]) -> Result<()> {
     };
     let ref_path = arg_value(args, "--ref");
     if ref_path.is_empty() {
-        return Err(anyhow!("--ref <生产副本 cache.duckdb> 必填（只读对拍基准）"));
+        return Err(anyhow!(
+            "--ref <生产副本 cache.duckdb> 必填（只读对拍基准）"
+        ));
     }
-    let default_syms = ["600519".to_string(), "000001".to_string(), "002475".to_string()];
+    let default_syms = [
+        "600519".to_string(),
+        "000001".to_string(),
+        "002475".to_string(),
+    ];
     let symbols = csv_arg(args, "--symbols").unwrap_or_else(|| default_syms.to_vec());
     let all_overlap = args.iter().any(|a| a == "--all-overlap");
 
@@ -764,9 +787,7 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         };
         println!("因子事件 {} 条：", factors.len());
         for (ex, r, pc, fh, sz, pg, pj) in &factors {
-            println!(
-                "  {ex}: r={r:.6} prev_close={pc:.2} | 10派{fh} 送转{sz} 配{pg}@{pj}"
-            );
+            println!("  {ex}: r={r:.6} prev_close={pc:.2} | 10派{fh} 送转{sz} 配{pg}@{pj}");
         }
 
         // ② 除权边界连续性（**qfq 同基**）：qfq 序列中 ex-date 前一交易日
@@ -806,7 +827,11 @@ fn cmd_verify(args: &[String]) -> Result<()> {
                 continue;
             };
             let dev = (open_ex - prev_c).abs() / prev_c;
-            let flag = if dev > 0.05 { " <-- 偏离>5%（人工复核）" } else { "" };
+            let flag = if dev > 0.05 {
+                " <-- 偏离>5%（人工复核）"
+            } else {
+                ""
+            };
             if dev > 0.05 {
                 bad_bounds += 1;
             }
@@ -822,7 +847,9 @@ fn cmd_verify(args: &[String]) -> Result<()> {
                 "SELECT datetime, close FROM bars \
                  WHERE symbol = ?1 AND frequency = 'daily' AND datetime IS NOT NULL",
             )?;
-            let rows = stmt.query_map([code], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+            let rows = stmt.query_map([code], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })?;
             rows.filter_map(|x| x.ok()).collect()
         };
         let (mut cmp, mut diff_pos, mut max_diff) = (0usize, 0usize, 0.0f64);
@@ -878,7 +905,11 @@ fn cmd_verify(args: &[String]) -> Result<()> {
              FROM joined GROUP BY symbol ORDER BY d DESC, symbol",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
         let mut n_syms = 0usize;
         let mut n_bad = 0usize;
