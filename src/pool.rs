@@ -106,9 +106,11 @@ impl TdxClientPool {
     /// underlying connection (probe + connect attempts) keeps its own
     /// factory-level timeouts.
     pub fn checkout_timeout(&self, timeout: Duration) -> Result<PooledTdxClient> {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .expect("checkout timeout overflows Instant");
+        // A timeout past `Instant`'s range (e.g. `Duration::MAX`) means "no
+        // bound": fall back to the blocking checkout instead of panicking.
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return self.checkout();
+        };
         // Inner block, same reason as [`Self::checkout`]: the state lock must
         // drop before `establish` re-locks it on the connect-failure path.
         let maybe_idle = {

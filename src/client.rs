@@ -186,7 +186,7 @@ impl TdxClient {
     ///
     /// Caps at `max_attempts = 5` **real** attempts regardless of source
     /// and failure type (2026-11-25: handshake failures count toward the
-    /// cap too — see [`Self::connect_over`]): a healthy probe typically
+    /// cap too — see `connect_over`): a healthy probe typically
     /// sorts 30+ reachable servers at the head so 5 is plenty, and the
     /// fallback path still benefits (5 > the 3-attempt cap from commit
     /// 2462acf that excluded the reachable tail of HQ_SERVERS).
