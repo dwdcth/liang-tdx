@@ -520,7 +520,7 @@ fn cmd_fetch(args: &[String]) -> Result<()> {
 
 // ── coverage 子命令 ──────────────────────────────────────────────────────────
 
-/// 年×标的覆盖矩阵：期望分母 = 指数日历在 [标的上市年首 bar, 年末] ∩ 年内的
+/// 年×标的覆盖矩阵：期望分母 = 指数日历在 [标的全窗首 bar, 全窗末 bar] ∩ 年内的
 /// 交易日数；实际 = 该标的该年 bar 数。停牌日无 bar 计为缺口（诚实口径）。
 fn cmd_coverage(args: &[String]) -> Result<()> {
     let db = {
@@ -623,18 +623,23 @@ fn cmd_coverage(args: &[String]) -> Result<()> {
                 }
             }
         }
+        // 期望窗按标的全窗 [首 bar, 末 bar] 截断（而非逐年首末 bar）：跨年
+        // 停牌（如 10 月停到次年 3 月）两端都是缺口，逐年截断会把它们静默
+        // 剔出期望窗，覆盖率虚高。
+        let sym_first = rows.first().map(|r| r.first.as_str()).unwrap_or("");
+        let sym_last = rows.last().map(|r| r.last.as_str()).unwrap_or("");
         for r in rows {
             let Some(days) = cal_years.get(&r.year) else { continue };
             let exp = days
                 .iter()
-                .filter(|&&d| d >= r.first.as_str() && d <= r.last.as_str())
+                .filter(|&&d| d >= sym_first && d <= sym_last)
                 .count() as i64;
             if exp == 0 {
                 continue;
             }
             sy_count += 1;
             let cov = r.n as f64 / exp as f64;
-            let full_year = r.first.as_str() <= days[0] && r.last.as_str() >= *days.last().unwrap();
+            let full_year = sym_first <= days[0] && sym_last >= *days.last().unwrap();
             if full_year {
                 sy_full += 1;
                 if cov < 0.95 {
@@ -664,7 +669,7 @@ fn cmd_coverage(args: &[String]) -> Result<()> {
     md.push_str(&format!(
         "- 总体：{tot_act}/{tot_exp} = **{overall_pct:.2}%**（交付线 ≥95%）\n\
          - 标的数：{n_symbols}；symbol-year（有期望窗）：{sy_count}，其中完整在场 {sy_full}，覆盖 <95% 的完整在场 {sy_below95}\n\
-         - 口径：期望窗 = [标的该年首 bar, 末 bar] ∩ 日历（上市年/末端年按实际在场截断）；停牌日无 bar 计缺口（诚实口径）\n\n\
+         - 口径：期望窗 = [标的全窗首 bar, 末 bar] ∩ 日历（上市年/末端年按实际在场截断）；停牌日（含跨年停牌）无 bar 计缺口（诚实口径）\n\n\
          | 年 | 实际 bars | 期望 bars | 覆盖率 |\n|---|---:|---:|---:|\n"
     ));
     for (y, act) in &year_actual {
@@ -785,8 +790,8 @@ fn cmd_verify(args: &[String]) -> Result<()> {
         {
             let mut last: Option<(&str, f64)> = None;
             for (d, c, _) in &bars {
-                if let Some((pd, pc)) = last {
-                    prev_close_of.insert(pd, pc);
+                if let Some((_, pc)) = last {
+                    prev_close_of.insert(d.as_str(), pc);
                 }
                 last = Some((d.as_str(), *c));
             }
