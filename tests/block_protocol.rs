@@ -217,7 +217,9 @@ fn parse_company_info_content_response_empty_is_ok() {
 // ---------- block_file parser end-to-end ----------
 
 fn build_record(name: &str, stock_count: u16, block_type: u16, codes: &[&str]) -> Vec<u8> {
-    let mut rec = vec![0u8; 2800];
+    // Wave 8 P4：真实固定步长 2813 = 13B 记录头（name/count/type）+
+    // 400 × 7B 代码槽（2800）。旧 2800 漏加记录头导致连续记录错位。
+    let mut rec = vec![0u8; 2813];
     let (gbk, _, _) = encoding_rs::GBK.encode(name);
     let n = gbk.len().min(9);
     rec[..n].copy_from_slice(&gbk[..n]);

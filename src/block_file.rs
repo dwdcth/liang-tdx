@@ -10,7 +10,7 @@
 //!     +9   : u16 stock_count
 //!     +11  : u16 block_type    (0 = system / industry / region, 1 = concept)
 //!     +13  : [u8; 7] × stock_count   (6-digit ASCII codes + trailing NUL)
-//!     padding to 2800 bytes per block record
+//!     record padded to 2813 bytes = 13-byte header + 400 × 7-byte code slots
 //! ```
 //!
 //! See `research/tdx-sector-capability.md` §4 for the field-by-field spec.
@@ -22,9 +22,19 @@ use crate::types::{SectorEntry, SectorKind};
 /// Reserved header length (offset of `num_blocks` field).
 const HEADER_LEN: usize = 384;
 /// Fixed per-block record length.
-const BLOCK_RECORD_LEN: usize = 2800;
+///
+/// Wave 8 P4（2026-12-18 实盘 TCP 验证修正）：真实步长是 **2813** 字节 =
+/// `9B name + 2B stock_count + 2B block_type` 的 13 字节记录头 +
+/// `400 × 7B` 的满额代码槽区（2800）。旧值 2800 漏加记录头，每读一条
+/// 记录就向前漂移 13 字节，从第二条起名称与代码区全部错位——实盘表现为
+/// `600198\u000060` 这类代码残片被当板块名（99% 概念/100% 行业乱码）。
+/// 四份文件（block_gn/block_fg/block/block_zs.dat）上
+/// `(file_len - 386) % num_blocks == 0` 恒按 2813 对齐。
+const BLOCK_RECORD_LEN: usize = 2813;
 /// Fixed length of the stock-code slot (6 ASCII digits + trailing NUL).
 const STOCK_CODE_LEN: usize = 7;
+/// 记录头长度（name + stock_count + block_type）。
+const RECORD_HEADER_LEN: usize = 13;
 
 /// Parse a `block_gn.dat` / `block.dat` / `block_fg.dat` payload.
 ///
@@ -67,6 +77,13 @@ pub fn parse_block_dat(data: &[u8], kind: SectorKind) -> Result<Vec<SectorEntry>
             pos += BLOCK_RECORD_LEN;
             continue;
         }
+        // Wave 8 P4：脏名防御——名称含 NUL/ASCII 控制字符，或形如
+        // `^\d{4,6}` 的纯数字代码残片（旧 2800 步长错位解析的典型产物，
+        // 如 `600198\u000060`），直接丢弃防脏数据外泄到板块映射与主线排名。
+        if is_dirty_name(&entry.name) {
+            pos += BLOCK_RECORD_LEN;
+            continue;
+        }
         entries.push(entry);
         pos += BLOCK_RECORD_LEN;
     }
@@ -87,7 +104,7 @@ fn parse_record(record: &[u8], default_kind: SectorKind) -> Result<SectorEntry> 
     let code = name.clone();
 
     let mut members = Vec::with_capacity(stock_count);
-    let code_area_start = 13;
+    let code_area_start = RECORD_HEADER_LEN;
     for i in 0..stock_count {
         let slot_start = code_area_start + i * STOCK_CODE_LEN;
         if slot_start + STOCK_CODE_LEN > record.len() {
@@ -120,13 +137,14 @@ fn parse_record(record: &[u8], default_kind: SectorKind) -> Result<SectorEntry> 
 /// `block_type == 1` as a hint toward [`SectorKind::Concept`] when the caller
 /// has not already committed to a more specific kind, and rely on the file
 /// context (passed as `default_kind`) for the rest.
+///
+/// Wave 8 P4（2026-12-18）：移除 `block_type == 2 || block_type == 3` 归
+/// [`SectorKind::Region`] 的分支——实盘 TDX 全量板块（block_gn/block_fg/
+/// block/block_zs 四份文件）的 `block_type` **均为 2**，按 type 判地域会把
+/// 100% 行业行误标 Region。地域识别只信名称启发式 [`is_region_name`]。
 fn refine_kind(default_kind: SectorKind, block_type: u16, name: &str) -> SectorKind {
-    // In `block.dat` the region rows are typically tagged block_type == 2 or 3.
-    if matches!(default_kind, SectorKind::Industry) && (block_type == 2 || block_type == 3) {
-        return SectorKind::Region;
-    }
-
-    // Inside block.dat, common region keywords also appear with block_type == 0.
+    // Inside block.dat / block_fg.dat, region keywords appear regardless of
+    // block_type (实盘全板块 type 均为 2，无法作为判别依据).
     if matches!(default_kind, SectorKind::Industry) && is_region_name(name) {
         return SectorKind::Region;
     }
@@ -138,6 +156,16 @@ fn refine_kind(default_kind: SectorKind, block_type: u16, name: &str) -> SectorK
     }
 
     default_kind
+}
+
+/// 名称是否为脏数据（Wave 8 P4）：
+/// - 含 NUL 或 ASCII 控制字符（旧 2800 步长错位解析产物，如 `600198\u000060`）；
+/// - 形如 `^\d{4,6}` 的纯数字代码残片（错位后代码区被当名称读出）。
+fn is_dirty_name(name: &str) -> bool {
+    if name.chars().any(|c| c == '\0' || c.is_ascii_control()) {
+        return true;
+    }
+    (4..=6).contains(&name.len()) && name.chars().all(|c| c.is_ascii_digit())
 }
 
 fn is_region_name(name: &str) -> bool {
@@ -161,7 +189,7 @@ mod tests {
         rec[11..13].copy_from_slice(&block_type.to_le_bytes());
         // codes
         for (i, code) in codes.iter().enumerate() {
-            let start = 13 + i * STOCK_CODE_LEN;
+            let start = RECORD_HEADER_LEN + i * STOCK_CODE_LEN;
             let bytes = code.as_bytes();
             let n = bytes.len().min(6);
             rec[start..start + n].copy_from_slice(&bytes[..n]);
@@ -194,11 +222,64 @@ mod tests {
     fn handles_region_in_block_dat() {
         let r1 = build_record("深圳股", 1, 2, &["000001"]);
         let r2 = build_record("银行", 1, 0, &["600036"]);
-        let dat = build_dat(&[r1, r2]);
+        // Wave 8 P4 回归：实盘 TDX 全量板块 block_type 均为 2——行业行不得
+        // 再因 type==2 被误标 Region（地域只信名称启发式）。
+        let r3 = build_record("食品饮料", 1, 2, &["600519"]);
+        let dat = build_dat(&[r1, r2, r3]);
         let entries = parse_block_dat(&dat, SectorKind::Industry).unwrap();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].kind, SectorKind::Region);
         assert_eq!(entries[1].kind, SectorKind::Industry);
+        assert_eq!(
+            entries[2].kind,
+            SectorKind::Industry,
+            "type==2 行业保持 Industry"
+        );
+    }
+
+    /// Wave 8 P4：2813 步长回归——满额 400 代码槽记录（13B 头 + 400×7B =
+    /// 2813，恰好铺满整条记录）后面紧跟第二条记录，第二条的名称/代码必须
+    /// 零偏移解析（旧 2800 步长会把第二条的头部读进第一条的尾部代码区）。
+    #[test]
+    fn parses_full_slot_records_without_stride_drift() {
+        let codes: Vec<String> = (0..400).map(|i| format!("6{:05}", i)).collect();
+        let code_refs: Vec<&str> = codes.iter().map(|s| s.as_str()).collect();
+        let r1 = build_record("军工", 400, 2, &code_refs);
+        let r2 = build_record("AI智能体", 2, 1, &["600519", "000001"]);
+        let dat = build_dat(&[r1, r2]);
+        let entries = parse_block_dat(&dat, SectorKind::Concept).unwrap();
+        assert_eq!(entries.len(), 2, "连续两条记录零漂移全部解析");
+        assert_eq!(entries[0].name, "军工");
+        assert_eq!(entries[0].members.len(), 400, "满额 400 槽全部读出");
+        assert_eq!(entries[0].members[0], "600000");
+        assert_eq!(entries[0].members[399], "600399");
+        assert_eq!(entries[1].name, "AI智能体", "第二条名称未被前一条尾部污染");
+        assert_eq!(
+            entries[1].members,
+            vec!["600519".to_string(), "000001".to_string()]
+        );
+        assert_eq!(entries[1].kind, SectorKind::Concept);
+    }
+
+    /// Wave 8 P4：脏名过滤——含 NUL 的错位残片名与 `^\d{4,6}` 纯数字残片名
+    /// 直接丢弃，干净记录保留。
+    #[test]
+    fn drops_dirty_name_fragments() {
+        let r1 = build_record("DeepSeek", 1, 1, &["600519"]);
+        // 手工构造含内嵌 NUL 的 9 字节名称（旧 2800 步长错位形态 `600198\060`）
+        let mut dirty = vec![0u8; BLOCK_RECORD_LEN];
+        let bytes = b"600198\x0060";
+        dirty[..bytes.len()].copy_from_slice(bytes);
+        dirty[9..11].copy_from_slice(&1u16.to_le_bytes());
+        dirty[11..13].copy_from_slice(&2u16.to_le_bytes());
+        dirty[13..20].copy_from_slice(b"600198\0");
+        // 纯数字残片名（无 NUL，靠 ^\d{4,6} 规则拦）
+        let r3 = build_record("600198", 1, 1, &["600198"]);
+        let dat = build_dat(&[r1, dirty, r3]);
+        let entries = parse_block_dat(&dat, SectorKind::Concept).unwrap();
+        assert_eq!(entries.len(), 1, "两条脏记录被丢弃");
+        assert_eq!(entries[0].name, "DeepSeek");
+        assert_eq!(entries[0].members, vec!["600519".to_string()]);
     }
 
     #[test]
